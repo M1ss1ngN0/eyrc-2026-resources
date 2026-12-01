@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 590" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#333"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="760" height="590" fill="#ffffff"/>
+
+  <!-- Header boxes -->
+  <rect x="110" y="14" width="140" height="36" rx="6" fill="#5c2a72"/>
+  <text x="180" y="37" text-anchor="middle" fill="#ffffff" font-size="15" font-weight="bold">Publisher</text>
+
+  <rect x="510" y="14" width="140" height="36" rx="6" fill="#374151"/>
+  <text x="580" y="37" text-anchor="middle" fill="#ffffff" font-size="15" font-weight="bold">Broker</text>
+
+  <!-- Lifelines -->
+  <line x1="180" y1="50" x2="180" y2="560" stroke="#bbbbbb" stroke-width="2" stroke-dasharray="4 4"/>
+  <line x1="580" y1="50" x2="580" y2="560" stroke="#bbbbbb" stroke-width="2" stroke-dasharray="4 4"/>
+
+  <!-- QoS 0 -->
+  <text x="20" y="88" font-size="16" font-weight="bold" fill="#111">QoS 0: At most once</text>
+  <line x1="180" y1="115" x2="580" y2="115" stroke="#333" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="380" y="107" text-anchor="middle" font-size="13" fill="#111">PUBLISH</text>
+  <text x="380" y="140" text-anchor="middle" font-size="12" fill="#555">Fire-and-forget: no acknowledgment, the message may be lost</text>
+
+  <line x1="20" y1="163" x2="740" y2="163" stroke="#e5e5e5" stroke-width="1"/>
+
+  <!-- QoS 1 -->
+  <text x="20" y="195" font-size="16" font-weight="bold" fill="#111">QoS 1: At least once</text>
+  <line x1="180" y1="222" x2="580" y2="222" stroke="#333" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="380" y="214" text-anchor="middle" font-size="13" fill="#111">PUBLISH</text>
+  <line x1="580" y1="255" x2="180" y2="255" stroke="#333" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="380" y="247" text-anchor="middle" font-size="13" fill="#111">PUBACK</text>
+  <text x="380" y="282" text-anchor="middle" font-size="12" fill="#555">Acknowledged: the sender retries until PUBACK, so a message may arrive more than once</text>
+
+  <line x1="20" y1="305" x2="740" y2="305" stroke="#e5e5e5" stroke-width="1"/>
+
+  <!-- QoS 2 -->
+  <text x="20" y="337" font-size="16" font-weight="bold" fill="#111">QoS 2: Exactly once</text>
+  <line x1="180" y1="364" x2="580" y2="364" stroke="#333" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="380" y="356" text-anchor="middle" font-size="13" fill="#111">PUBLISH</text>
+  <line x1="580" y1="397" x2="180" y2="397" stroke="#333" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="380" y="389" text-anchor="middle" font-size="13" fill="#111">PUBREC</text>
+  <line x1="180" y1="430" x2="580" y2="430" stroke="#333" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="380" y="422" text-anchor="middle" font-size="13" fill="#111">PUBREL</text>
+  <line x1="580" y1="463" x2="180" y2="463" stroke="#333" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="380" y="455" text-anchor="middle" font-size="13" fill="#111">PUBCOMP</text>
+  <text x="380" y="490" text-anchor="middle" font-size="12" fill="#555">Four-step handshake: guarantees the message is delivered exactly once</text>
+
+  <!-- lifeline end caps -->
+  <circle cx="180" cy="560" r="3" fill="#bbbbbb"/>
+  <circle cx="580" cy="560" r="3" fill="#bbbbbb"/>
+</svg>
