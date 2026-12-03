@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark" data-has-toc="" data-has-sidebar="" class="astro-df467wkw"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quadcopters Control | Khoj-o-Drone</title><link rel="shortcut icon" href="../../../favicon.svg" type="image/svg+xml"><meta name="pacbot-root" content="../../../"><meta property="og:title" content="Quadcopters Control"><meta property="og:type" content="article"><meta property="og:locale" content="en"><meta property="og:site_name" content="Khoj-o-Drone"><meta name="twitter:card" content="summary_large_image"> <script>
+  /* ── Theme bootstrap ──
+     Runs before first paint so the page never flashes the wrong palette.
+     Only the two designed themes exist ('dark' = cream/Mars, 'light' =
+     Android docs); anything else stored is coerced to 'dark', which is the
+     site default when the visitor has no stored preference. */
+  (function () {
+    var stored = null;
+    try { stored = localStorage.getItem('starlight-theme'); } catch (_) {}
+    var theme = stored === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('starlight-theme', theme); } catch (_) {}
+  })();
+</script> <!-- The animated dot-field canvas that used to live here was a flourish of
+     the old cream theme. The Android docs design is flat, so the homepage is
+     now a plain surface in both appearances. --> <script>
+  (function () {
+    function init() {
+      if (document.getElementById('scroll-to-top')) return;
+
+      var btn = document.createElement('button');
+      btn.id = 'scroll-to-top';
+      btn.setAttribute('aria-label', 'Scroll to top');
+      btn.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>';
+      document.body.appendChild(btn);
+
+      window.addEventListener('scroll', function () {
+        if (window.scrollY > 300) {
+          btn.classList.add('visible');
+        } else {
+          btn.classList.remove('visible');
+        }
+      }, { passive: true });
+
+      btn.addEventListener('click', function () {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  })();
+</script> <script>
+  /* ── Floating mini-player for YouTube embeds ─────────────────────────────
+     The .video-embed slot, .video-mini-wrap and .video-mini-stage are emitted
+     at build time by remarkYouTubeEmbeds, so this script never re-parents an
+     <iframe> on the page it belongs to — doing that reloads the video.
+
+     Carrying a video ACROSS pages is different. There is no client router
+     here, so every link is a full document load and a cross-origin iframe
+     cannot survive that. Instead the docked video's id and timestamp are kept
+     in sessionStorage and the player is rebuilt on the next page at the same
+     position. That costs a short re-buffer, which is a browser constraint
+     rather than a choice.
+
+     Only one video is ever docked. Docking a second one returns the first to
+     its slot and pauses it. */
+  (function () {
+    var KEY = 'kc-miniplayer';
+    var DOCK_RATIO = 0.4;
+    var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    /* ── YouTube IFrame API ────────────────────────────────────────────────
+       Needed for two things the DOM cannot tell us: whether a video has
+       actually started, and where it is up to. Loaded lazily and never
+       awaited hard — if it fails, the mini-player still docks, it just
+       cannot gate on load state or resume across pages — the manual pop-out
+       button stays available in that case. */
+    var ytPromise = null;
+    function loadYT() {
+      if (ytPromise) return ytPromise;
+      ytPromise = new Promise(function (resolve) {
+        if (window.YT && window.YT.Player) return resolve(window.YT);
+        var settled = false;
+        function finish(v) { if (!settled) { settled = true; resolve(v); } }
+        var prev = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = function () {
+          if (typeof prev === 'function') prev();
+          finish(window.YT);
+        };
+        var s = document.createElement('script');
+        s.src = 'https://www.youtube.com/iframe_api';
+        s.async = true;
+        s.onerror = function () { finish(null); };
+        document.head.appendChild(s);
+        setTimeout(function () { finish(window.YT || null); }, 8000);
+      });
+      return ytPromise;
+    }
+
+    function icon(path) {
+      return '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
+             '<path d="' + path + '" stroke="currentColor" stroke-width="2.2" ' +
+             'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>';
+    }
+    var ICON_BACK  = 'M9 5l-7 7 7 7M2 12h14a6 6 0 006-6';
+    var ICON_CLOSE = 'M18 6L6 18M6 6l12 12';
+    var ICON_POP   = 'M4 14v5a1 1 0 001 1h5M20 10V5a1 1 0 00-1-1h-5M14 10l6-6M4 20l6-6';
+
+    /* ── Saved session ─────────────────────────────────────────────────── */
+    function readSession() {
+      try {
+        var raw = sessionStorage.getItem(KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) { return null; }
+    }
+    function writeSession(data) {
+      try { sessionStorage.setItem(KEY, JSON.stringify(data)); } catch (_) {}
+    }
+    function clearSession() {
+      try { sessionStorage.removeItem(KEY); } catch (_) {}
+    }
+
+    /* ── Dock manager: at most one floating player ─────────────────────── */
+    var dockOwner = null;
+
+    /* Publish the docked player's real height so #scroll-to-top can sit clear
+       of it. Measured rather than computed: the CSS estimate cannot know the
+       header's rendered height or the wrapper's borders, and being ~30px out
+       is enough to put the arrow on top of the player on a phone. */
+    var measured = null;
+    function reportHeight(el) {
+      measured = el;
+      var h = el ? el.offsetHeight : 0;
+      if (h) document.documentElement.style.setProperty('--kc-mini-actual-h', h + 'px');
+    }
+    function clearHeight() {
+      measured = null;
+      document.documentElement.style.removeProperty('--kc-mini-actual-h');
+    }
+    window.addEventListener('resize', function () {
+      if (measured && measured.isConnected) reportHeight(measured);
+    });
+
+    function claimDock(owner) {
+      if (dockOwner && dockOwner !== owner) dockOwner.evict();
+      dockOwner = owner;
+      document.documentElement.classList.add('has-miniplayer');
+    }
+    function releaseDock(owner) {
+      if (dockOwner !== owner) return;
+      dockOwner = null;
+      clearHeight();
+      document.documentElement.classList.remove('has-miniplayer');
+    }
+
+    /* Animate a wrapper from where it was to where it now is. */
+    function flip(wrap, first) {
+      if (reduceMotion || !first) return;
+      var last = wrap.getBoundingClientRect();
+      if (!first.width || !last.width) return;
+
+      wrap.classList.add('is-animating');
+      wrap.style.transition = 'none';
+      wrap.style.transform =
+        'translate(' + (first.left - last.left) + 'px, ' + (first.top - last.top) + 'px) ' +
+        'scale(' + (first.width / last.width) + ', ' + (first.height / last.height) + ')';
+
+      requestAnimationFrame(function () {
+        wrap.style.transition = 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)';
+        wrap.style.transform = 'translate(0, 0) scale(1, 1)';
+      });
+
+      function done(e) {
+        if (e && e.propertyName !== 'transform') return;
+        wrap.removeEventListener('transitionend', done);
+        wrap.classList.remove('is-animating');
+        wrap.style.transition = '';
+        wrap.style.transform = '';
+      }
+      wrap.addEventListener('transitionend', done);
+      setTimeout(done, 420); /* transitionend is skipped if re-toggled mid-flight */
+    }
+
+    /* Build the header strip shown only while docked. Controls live above the
+       video rather than over it, so they never collide with YouTube's own
+       hover controls — which is what made the old overlay close button awkward
+       to hit. */
+    function buildHead(title, onBack, onClose, backLabel) {
+      var head = document.createElement('div');
+      /* .not-content opts this subtree out of Starlight's markdown spacing rules,
+         which would otherwise put a 1rem top margin on the second button. */
+      head.className = 'video-mini-head not-content';
+
+      var dot = document.createElement('span');
+      dot.className = 'video-mini-dot';
+      head.appendChild(dot);
+
+      var label = document.createElement('span');
+      label.className = 'video-mini-title';
+      label.textContent = title || 'Now playing';
+      label.title = title || '';
+      head.appendChild(label);
+
+      var back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'video-mini-btn video-mini-back';
+      back.setAttribute('aria-label', backLabel);
+      back.title = backLabel;
+      back.innerHTML = icon(ICON_BACK);
+      back.addEventListener('click', onBack);
+      head.appendChild(back);
+
+      var close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'video-mini-btn video-mini-close';
+      close.setAttribute('aria-label', 'Close mini-player');
+      close.title = 'Close mini-player';
+      close.innerHTML = icon(ICON_CLOSE);
+      close.addEventListener('click', onClose);
+      head.appendChild(close);
+
+      return head;
+    }
+
+    /* ── Drag + resize for the floating player ───────────────────────────
+       Pointer Events cover mouse, touch and pen with one code path. Position
+       is expressed as left/top (--kc-mini-x/--kc-mini-y) rather than the
+       default right/bottom dock, so .is-positioned is added the first time
+       the reader actually moves it — until then it stays glued to the corner
+       exactly as before. Resizing only ever changes width; height follows
+       from the 16:9 stage automatically. */
+    function makeMovable(wrap, head, handle) {
+      var minW = 200;
+      function maxW() { return Math.min(720, window.innerWidth * 0.92); }
+
+      function rect() { return wrap.getBoundingClientRect(); }
+
+      function setPos(left, top) {
+        var r = rect();
+        var maxLeft = window.innerWidth - r.width - 4;
+        var maxTop = window.innerHeight - r.height - 4;
+        left = Math.min(Math.max(left, 4), Math.max(4, maxLeft));
+        top = Math.min(Math.max(top, 4), Math.max(4, maxTop));
+        wrap.style.setProperty('--kc-mini-x', left + 'px');
+        wrap.style.setProperty('--kc-mini-y', top + 'px');
+        wrap.classList.add('is-positioned');
+      }
+
+      function setWidth(w) {
+        w = Math.min(Math.max(w, minW), maxW());
+        wrap.style.setProperty('--kc-mini-user-width', w + 'px');
+      }
+
+      /* ── Drag (header) ──────────────────────────────────────────────── */
+      var dragId = null, dragDX = 0, dragDY = 0;
+
+      head.addEventListener('pointerdown', function (e) {
+        if (e.target.closest('.video-mini-btn')) return; // let back/close work
+        if (dragId !== null) return;
+        dragId = e.pointerId;
+        var r = rect();
+        dragDX = e.clientX - r.left;
+        dragDY = e.clientY - r.top;
+        head.setPointerCapture(dragId);
+        e.preventDefault();
+      });
+      head.addEventListener('pointermove', function (e) {
+        if (e.pointerId !== dragId) return;
+        setPos(e.clientX - dragDX, e.clientY - dragDY);
+      });
+      function endDrag(e) {
+        if (e.pointerId !== dragId) return;
+        try { head.releasePointerCapture(dragId); } catch (_) {}
+        dragId = null;
+      }
+      head.addEventListener('pointerup', endDrag);
+      head.addEventListener('pointercancel', endDrag);
+
+      if (!handle) return;
+
+      /* ── Resize: single-pointer corner drag ──────────────────────────── */
+      var resizeId = null, startW = 0, startX = 0;
+
+      handle.addEventListener('pointerdown', function (e) {
+        if (pinchActive) return;
+        if (resizeId !== null) return;
+        resizeId = e.pointerId;
+        startW = rect().width;
+        startX = e.clientX;
+        wrap.classList.add('is-resizing');
+        handle.setPointerCapture(resizeId);
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      handle.addEventListener('pointermove', function (e) {
+        if (e.pointerId !== resizeId) return;
+        setWidth(startW + (e.clientX - startX));
+      });
+      function endResize(e) {
+        if (e.pointerId !== resizeId) return;
+        try { handle.releasePointerCapture(resizeId); } catch (_) {}
+        resizeId = null;
+        wrap.classList.remove('is-resizing');
+      }
+      handle.addEventListener('pointerup', endResize);
+      handle.addEventListener('pointercancel', endResize);
+
+      /* ── Resize: two-finger pinch anywhere on the player ─────────────── */
+      var pinchActive = false, pinchStartDist = 0, pinchStartW = 0;
+      var touches = {};
+
+      function touchDist() {
+        var pts = Object.keys(touches).map(function (k) { return touches[k]; });
+        if (pts.length < 2) return 0;
+        var dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
+        return Math.sqrt(dx * dx + dy * dy);
+      }
+
+      wrap.addEventListener('pointerdown', function (e) {
+        if (e.pointerType !== 'touch') return;
+        touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+        if (Object.keys(touches).length === 2) {
+          pinchActive = true;
+          pinchStartDist = touchDist();
+          pinchStartW = rect().width;
+          wrap.classList.add('is-resizing');
+          /* Cancel any in-flight single-pointer drag/resize so the two
+             gestures never fight over the same frame. Release capture too —
+             otherwise that pointer keeps delivering move/up events to
+             head/handle even though dragId/resizeId no longer match it. */
+          if (dragId !== null) { try { head.releasePointerCapture(dragId); } catch (_) {} dragId = null; }
+          if (resizeId !== null) { try { handle.releasePointerCapture(resizeId); } catch (_) {} resizeId = null; }
+        }
+      });
+      wrap.addEventListener('pointermove', function (e) {
+        if (e.pointerType !== 'touch' || !touches[e.pointerId]) return;
+        touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+        if (pinchActive) {
+          var dist = touchDist();
+          if (pinchStartDist > 0) setWidth(pinchStartW * (dist / pinchStartDist));
+        }
+      });
+      function endTouch(e) {
+        if (e.pointerType !== 'touch') return;
+        delete touches[e.pointerId];
+        if (Object.keys(touches).length < 2 && pinchActive) {
+          pinchActive = false;
+          wrap.classList.remove('is-resizing');
+        }
+      }
+      wrap.addEventListener('pointerup', endTouch);
+      wrap.addEventListener('pointercancel', endTouch);
+    }
+
+    function buildResizeHandle() {
+      var handle = document.createElement('div');
+      handle.className = 'video-mini-resize not-content';
+      handle.setAttribute('aria-hidden', 'true');
+      return handle;
+    }
+
+    /* ── A video that lives in the article ─────────────────────────────── */
+    function setupEmbed(slot) {
+      if (slot.dataset.miniplayerInit) return;
+      slot.dataset.miniplayerInit = '1';
+
+      var wrap = slot.querySelector('.video-mini-wrap');
+      var frame = slot.querySelector('iframe');
+      if (!wrap || !frame) return;
+
+      var videoId = wrap.dataset.videoId || '';
+      var title = wrap.dataset.videoTitle || 'Now playing';
+
+      var floating = false;
+      var dismissed = false;
+      /* Cleared when popped out by hand while still on screen, so the observer
+         does not immediately undock. Re-arms once the article has genuinely
+         scrolled past the video. */
+      var armed = true;
+      /* The reader has reached the video at least once — stops it docking on
+         load, since these embeds start far below the fold. */
+      var seen = false;
+      /* Playback has actually begun. Nothing docks or is carried to another
+         page before this is true: a mini-player showing a still thumbnail is
+         just clutter. */
+      var started = false;
+      /* The IFrame API could not be loaded; manual pop-out still works. */
+      var apiDown = false;
+      var player = null;
+      var saveTimer = null;
+
+      var head = buildHead(title, function () {
+        armed = true;
+        undock();
+        slot.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
+      }, function () {
+        /* Guarded: with several videos on a page every embed owns a (hidden)
+           close button, and an un-docked one must not clear the session
+           belonging to whichever video is actually docked. undock() does the
+           clearing, and only runs when this embed is the docked one. */
+        if (!floating) return;
+        dismissed = true;
+        armed = true;
+        undock();
+      }, 'Back to the video in the article');
+      wrap.insertBefore(head, wrap.firstChild);
+
+      var resizeHandle = buildResizeHandle();
+      wrap.appendChild(resizeHandle);
+      makeMovable(wrap, head, resizeHandle);
+
+      /* Tool row under the player. Every embed in these docs sits near the end
+         of its article, so there is rarely enough content below one to scroll
+         it out of view — auto-docking alone would seldom fire. */
+      var tools = document.createElement('div');
+      tools.className = 'video-embed-tools not-content';
+
+      var popBtn = document.createElement('button');
+      popBtn.type = 'button';
+      popBtn.className = 'video-embed-tool video-embed-pop';
+      popBtn.disabled = true;
+      popBtn.title = 'Start the video first, then it can follow you around';
+      popBtn.innerHTML = icon(ICON_POP) + '<span>Pop out</span>';
+      popBtn.addEventListener('click', function () {
+        if (!started && !apiDown) return;
+        armed = false;
+        dismissed = false;
+        dock();
+      });
+      tools.appendChild(popBtn);
+
+      if (wrap.dataset.watchUrl) {
+        var link = document.createElement('a');
+        link.className = 'video-embed-tool';
+        link.href = wrap.dataset.watchUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.innerHTML = '<span>Open on YouTube ↗</span>';
+        tools.appendChild(link);
+      }
+      slot.parentNode.insertBefore(tools, slot.nextSibling);
+
+      function currentTime() {
+        try { return player && player.getCurrentTime ? player.getCurrentTime() : 0; }
+        catch (_) { return 0; }
+      }
+
+      function persist() {
+        if (!floating || !started) return;
+        writeSession({
+          videoId: videoId,
+          title: title,
+          time: Math.max(0, Math.floor(currentTime())),
+          sourceUrl: location.pathname + location.search,
+          watchUrl: wrap.dataset.watchUrl || '',
+        });
+      }
+
+      function dock() {
+        if (floating || dismissed || !(started || apiDown)) return;
+        claimDock(controller);
+        var first = wrap.getBoundingClientRect();
+        floating = true;
+        wrap.classList.add('is-floating');
+        slot.classList.add('is-popped');
+        reportHeight(wrap);
+        flip(wrap, first);
+        persist();
+        saveTimer = setInterval(persist, 1000);
+      }
+
+      function undock() {
+        if (!floating) return;
+        var first = wrap.getBoundingClientRect();
+        floating = false;
+        wrap.classList.remove('is-floating', 'is-positioned');
+        wrap.style.removeProperty('--kc-mini-x');
+        wrap.style.removeProperty('--kc-mini-y');
+        wrap.style.removeProperty('--kc-mini-user-width');
+        slot.classList.remove('is-popped');
+        clearInterval(saveTimer);
+        saveTimer = null;
+        releaseDock(controller);
+        clearSession();
+        flip(wrap, first);
+      }
+
+      var controller = {
+        videoId: videoId,
+        /* Another video took the dock. Step aside and stop making noise. */
+        evict: function () {
+          try { if (player && player.pauseVideo) player.pauseVideo(); } catch (_) {}
+          dismissed = true;
+          undock();
+        },
+        /* Restore a session that belongs to this very embed: seek its inline
+           player to where the mini-player left off instead of floating a
+           duplicate of a video that is already on screen. */
+        resume: function (time) {
+          pendingResume = function () {
+            try {
+              player.seekTo(time, true);
+              player.playVideo();
+            } catch (_) {}
+          };
+          if (ready) flushResume();
+        },
+      };
+      var pendingResume = null;
+      var ready = false;
+
+      function flushResume() {
+        if (!pendingResume) return;
+        var fn = pendingResume;
+        pendingResume = null;
+        fn();
+      }
+
+      /* Attach the API to the existing iframe — no new element, no reload. */
+      loadYT().then(function (YT) {
+        if (!YT || !YT.Player) {
+          /* API unavailable (blocked script, offline). Keep the manual pop-out
+             usable, but leave `started` false so nothing auto-docks or gets
+             carried to another page — without the API we cannot tell whether
+             the video ever loaded, and docking a cold thumbnail is clutter. */
+          apiDown = true;
+          popBtn.disabled = false;
+          popBtn.title = 'Pop out into a mini-player';
+          return;
+        }
+        player = new YT.Player(frame, {
+          events: {
+            onReady: function () {
+              ready = true;
+              flushResume();
+            },
+            onStateChange: function (e) {
+              /* -1 unstarted, 5 cued — anything else means it has loaded. */
+              if (e.data !== -1 && e.data !== 5 && !started) {
+                started = true;
+                popBtn.disabled = false;
+                popBtn.title = 'Pop out into a mini-player';
+              }
+              if (e.data === 0 && floating) undock(); /* ended */
+            },
+          },
+        });
+      });
+
+      window.addEventListener('pagehide', persist);
+
+      new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          /* Measure against whichever is smaller, the video or the viewport:
+             intersectionRatio alone can never reach DOCK_RATIO on a screen
+             shorter than the player, which would strand it docked. */
+          var vh = entry.rootBounds ? entry.rootBounds.height : window.innerHeight;
+          var denom = Math.min(entry.boundingClientRect.height, vh) || 1;
+          var visible = entry.intersectionRect.height / denom;
+
+          if (visible >= DOCK_RATIO) seen = true;
+
+          /* Dock whenever the video leaves the reading area in *either*
+             direction. These embeds sit at the end of their article, so
+             scrolling back up into the text above is a common reason to want
+             to keep watching. */
+          var away = seen && visible < DOCK_RATIO;
+
+          if (!armed) {
+            if (away) armed = true;
+            return;
+          }
+
+          if (away) {
+            /* Auto-dock only for a video that actually started. The manual
+               pop-out button is the escape hatch when the API is down. */
+            if (started) dock();
+          } else {
+            if (visible >= DOCK_RATIO) dismissed = false;
+            undock();
+          }
+        });
+      }, { threshold: [0, 0.2, 0.4, 0.6, 0.8, 1] }).observe(slot);
+
+      return controller;
+    }
+
+    /* ── A video carried over from a previous page ─────────────────────── */
+    function buildDetached(session) {
+      var wrap = document.createElement('div');
+      wrap.className = 'video-mini-wrap is-floating is-detached';
+
+      var stage = document.createElement('div');
+      stage.className = 'video-mini-stage';
+
+      var frame = document.createElement('iframe');
+      frame.src = 'https://www.youtube.com/embed/' + encodeURIComponent(session.videoId) +
+                  '?rel=0&enablejsapi=1&autoplay=1&start=' + (session.time || 0);
+      frame.title = session.title || 'YouTube video';
+      frame.setAttribute('frameborder', '0');
+      frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      frame.setAttribute('allow',
+        'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen');
+      stage.appendChild(frame);
+
+      var owner = {
+        videoId: session.videoId,
+        evict: function () { teardown(); },
+      };
+
+      var dead = false;
+      function teardown() {
+        if (dead) return;
+        dead = true;
+        clearInterval(timer);
+        window.removeEventListener('pagehide', persist);
+        releaseDock(owner);
+        wrap.remove();
+      }
+
+      var head = buildHead(
+        session.title,
+        function () {
+          /* No slot on this page — go back to the article it came from. */
+          if (session.sourceUrl) location.href = session.sourceUrl;
+        },
+        function () { clearSession(); teardown(); },
+        'Back to the article this video is from'
+      );
+      wrap.appendChild(head);
+      wrap.appendChild(stage);
+      var resizeHandle = buildResizeHandle();
+      wrap.appendChild(resizeHandle);
+      document.body.appendChild(wrap);
+      claimDock(owner);
+      reportHeight(wrap);
+      makeMovable(wrap, head, resizeHandle);
+
+      var player = null;
+      loadYT().then(function (YT) {
+        if (YT && YT.Player) {
+          player = new YT.Player(frame, {
+            events: {
+              onStateChange: function (e) { if (e.data === 0) { clearSession(); teardown(); } },
+            },
+          });
+        }
+      });
+
+      /* Keep the stored timestamp fresh so the next hop resumes correctly.
+         Guarded by `dead`: after the reader closes this player the listener
+         must not write the session back and resurrect it on the next page. */
+      function persist() {
+        if (dead) return;
+        var t = session.time || 0;
+        try { if (player && player.getCurrentTime) t = Math.floor(player.getCurrentTime()); } catch (_) {}
+        session.time = t;
+        writeSession(session);
+      }
+      var timer = setInterval(persist, 1000);
+      window.addEventListener('pagehide', persist);
+    }
+
+    /* ── Boot ──────────────────────────────────────────────────────────── */
+    function init() {
+      var controllers = [];
+      document.querySelectorAll('.video-embed').forEach(function (slot) {
+        var c = setupEmbed(slot);
+        if (c) controllers.push(c);
+      });
+
+      var session = readSession();
+      if (!session || !session.videoId) return;
+
+      /* If the carried video also lives on this page, hand it back to its own
+         embed rather than floating a duplicate of it next to itself. */
+      var home = controllers.filter(function (c) { return c.videoId === session.videoId; })[0];
+      if (home) {
+        clearSession();
+        home.resume(session.time || 0);
+      } else if (!document.querySelector('.video-mini-wrap.is-detached')) {
+        buildDetached(session);
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script> <script>
+  /* ── Collapsible sidebar toggle ── */
+  (function () {
+    var STORAGE_KEY = 'starlight-sidebar-collapsed';
+    var root = document.documentElement;
+
+    /* Restore state on <html> before first paint: the layout starts collapsed
+       instead of snapping (or animating) into it once scripts run. */
+    try {
+      if (localStorage.getItem(STORAGE_KEY) === '1') root.classList.add('sidebar-collapsed');
+    } catch (_) {}
+
+    function init() {
+      if (document.getElementById('sidebar-toggle')) return;
+      if (!document.querySelector('.sidebar-pane')) return;
+
+      /* Toggle button */
+      var btn = document.createElement('button');
+      btn.id = 'sidebar-toggle';
+      btn.type = 'button';
+      btn.setAttribute('aria-controls', 'starlight__sidebar');
+      document.body.appendChild(btn);
+
+      function sync() {
+        var collapsed = root.classList.contains('sidebar-collapsed');
+        var label = collapsed ? 'Show sidebar' : 'Hide sidebar';
+        btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        btn.setAttribute('aria-label', label);
+        btn.setAttribute('title', label);
+      }
+
+      btn.addEventListener('click', function () {
+        var collapsed = root.classList.toggle('sidebar-collapsed');
+        try { localStorage.setItem(STORAGE_KEY, collapsed ? '1' : '0'); } catch (_) {}
+        sync();
+      });
+
+      sync();
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script> <script>
+  /* ── Fix TOC last-item highlight at bottom of page ── */
+  (function () {
+    function init() {
+      /* Mark the last link in each TOC once */
+      ['starlight-toc', 'mobile-starlight-toc'].forEach(function (sel) {
+        var toc = document.querySelector(sel);
+        if (!toc) return;
+        var links = toc.querySelectorAll('a');
+        if (links.length) links[links.length - 1].classList.add('toc-last-link');
+      });
+
+      /* Toggle class on <html> — CSS handles the rest, no aria-current conflict */
+      window.addEventListener('scroll', function () {
+        var atBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 10;
+        document.documentElement.classList.toggle('toc-at-bottom', atBottom);
+      }, { passive: true });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script> <script>
+  /* ── Scroll the active sidebar item into view on page load ── */
+  (function () {
+    function scrollActiveIntoView() {
+      var sidebar = document.querySelector('#starlight__sidebar');
+      if (!sidebar) return;
+      var active = sidebar.querySelector('a[aria-current="page"]');
+      if (!active) return;
+
+      var sidebarRect = sidebar.getBoundingClientRect();
+      var activeRect = active.getBoundingClientRect();
+      var offset = activeRect.top - sidebarRect.top - (sidebarRect.height / 2) + (activeRect.height / 2);
+      sidebar.scrollTop += offset;
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', scrollActiveIntoView);
+    } else {
+      scrollActiveIntoView();
+    }
+  })();
+</script> <script>
+  /* ── Follow the active "On this page" link as the reader scrolls ──
+     .right-sidebar is its own scroll container (position: fixed, height:
+     100vh, overflow-y: auto — see TwoColumnContent.astro), so it already
+     scrolls on hover/focus like any normal panel. What it doesn't do on its
+     own is keep pace with <starlight-toc>'s aria-current, which starlight-toc
+     moves to a new link via IntersectionObserver every time a new heading
+     scrolls into the reading area. On a long page (many headings) that
+     active link drifts out of the panel's visible range, so the reader can
+     be deep in "section 40" while the TOC is still showing "section 1".
+     Watching aria-current with a MutationObserver and nudging the panel's
+     own scrollTop (never the page's) keeps the highlighted entry in view. */
+  (function () {
+    function centerWithin(container, el, smooth) {
+      var containerRect = container.getBoundingClientRect();
+      var elRect = el.getBoundingClientRect();
+      var delta = elRect.top - containerRect.top - (containerRect.height / 2) + (elRect.height / 2);
+      if (smooth) {
+        container.scrollTo({ top: container.scrollTop + delta, behavior: 'smooth' });
+      } else {
+        container.scrollTop += delta;
+      }
+    }
+
+    function init() {
+      var toc = document.querySelector('starlight-toc');
+      var container = toc && toc.closest('.right-sidebar');
+      if (!toc || !container) return;
+
+      var lastActive = null;
+      function sync(smooth) {
+        var active = toc.querySelector('a[aria-current="true"]');
+        if (!active || active === lastActive) return;
+        lastActive = active;
+        centerWithin(container, active, smooth);
+      }
+
+      /* Snap to the initial heading without animating in on load. */
+      sync(false);
+
+      var observer = new MutationObserver(function () { sync(true); });
+      observer.observe(toc, { subtree: true, attributes: true, attributeFilter: ['aria-current'] });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script><script>
+	window.StarlightThemeProvider = (() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+		return {
+			updatePickers(theme = storedTheme || 'auto') {
+				document.querySelectorAll('starlight-theme-select').forEach((picker) => {
+					const select = picker.querySelector('select');
+					if (select) select.value = theme;
+					/** @type {HTMLTemplateElement | null} */
+					const tmpl = document.querySelector(`#theme-icons`);
+					const newIcon = tmpl && tmpl.content.querySelector('.' + theme);
+					if (newIcon) {
+						const oldIcon = picker.querySelector('svg.label-icon');
+						if (oldIcon) {
+							oldIcon.replaceChildren(...newIcon.cloneNode(true).childNodes);
+						}
+					}
+				});
+			},
+		};
+	})();
+</script><template id="theme-icons"></template><link rel="stylesheet" href="../../../assets/css/print.css" media="print"><link rel="stylesheet" href="../../../assets/css/common.css"><link rel="stylesheet" href="../../../assets/css/code.css"><link rel="stylesheet" href="../../../assets/css/search-custom.css"><script defer src="../../../assets/js/search-index.js"></script><script defer src="../../../assets/js/pacbot-runtime.js"></script></head> <body class="astro-df467wkw"> <a href="../../../learnings/control_system/control_for_quads/index.html#_top" class="astro-zzqlvgbl">Skip to content</a> <div class="page sl-flex astro-2ddd5d4e"> <header class="header astro-2ddd5d4e"><div class="header astro-ju2knpxt"> <div class="title-wrapper sl-flex astro-ju2knpxt"> <a href="../../../index.html" class="site-title sl-flex astro-27dzvwc2">   <svg class="ey-mark astro-27dzvwc2" aria-hidden="true" viewBox="0 0 403.2 440.51"> <path fill="var(--ey-mark-bg)" d="M402.69 292.76c0.87,-34.21 0.45,-69.84 0,-104.91l0 -124.43c0,-10.38 -2.74,-20.18 -7.54,-28.71 -16.94,-44.96 -75.22,-33.38 -275.91,-33.35 -142.9,0.02 -117.49,-0.19 -117.49,290.07 0,174.46 -13.7,147.45 254.88,147.45 47.34,0 125.52,13.88 141.46,-39.32 2.96,-6.99 4.6,-14.66 4.6,-22.7l0 -84.1z" class="astro-27dzvwc2"></path> <path fill="var(--ey-mark-fg)" d="M329.89 188.04l0 -39.99c0.15,-18.61 -2.67,-34.3 -8.29,-46.97 -5.53,-12.41 -14.35,-21.99 -26.21,-28.42 -11.85,-6.48 -27.12,-9.8 -46,-9.8l-94.97 0c-18.21,0 -33.63,2.95 -46.49,8.48 -12.81,5.87 -22.57,14.77 -29.4,26.66 -6.91,11.94 -10.27,27.27 -10.27,46.3l0 150.33c-0.16,9.51 0.5,18.3 1.68,26.24 1.38,8.06 3.9,15.34 7.72,22.43 3.94,6.96 9.56,13.67 17.01,19.87 6.52,5.51 13.14,9.45 19.87,11.93 6.76,2.67 13.86,4.19 21.16,5.04 7.45,0.72 15.36,0.96 23.62,0.9l243.76 0 0 -54.64 -233.57 0c-4.39,0.16 -8.48,0 -12.03,0 -3.51,-0.38 -7.05,-0.86 -10.51,-2.14 -3.31,-0.97 -6.53,-2.9 -10.22,-5.39 -4.12,-3.34 -7.15,-6.78 -9.23,-10.35 -2.04,-3.58 -3.12,-7.52 -3.67,-11.76 -0.63,-4.13 -1.02,-8.91 -0.87,-14.24l0 -9.34 206.91 -85.14zm-55.25 -30.48l0 0 -152.23 62.97 0 -62.97c0,-10.3 2.19,-18.47 6.74,-24.36 4.29,-6.06 10.21,-10.11 17.75,-12.67 7.37,-2.35 15.81,-3.75 25.13,-3.51l59.82 0c7.93,-0.24 15.23,0.98 21.67,3.16 6.37,2.3 11.48,5.99 15.36,11.27 3.72,5.14 5.59,12.12 5.76,21.02l0 5.09z" class="astro-27dzvwc2"></path> </svg> <span class="astro-27dzvwc2" translate="no"> Khoj-o-Drone </span> </a> </div> <div class="sl-flex print:hidden astro-ju2knpxt"> <site-search class="astro-ju2knpxt astro-j62ixfrn" data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}"> <button data-open-modal="" aria-label="Search" aria-keyshortcuts="Control+K" class="astro-j62ixfrn"> <svg aria-hidden="true" class="astro-j62ixfrn astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"></path></svg> <span class="sl-hidden md:sl-block astro-j62ixfrn" aria-hidden="true">Search</span> <kbd class="sl-hidden md:sl-flex astro-j62ixfrn" style=""> <kbd class="astro-j62ixfrn">Ctrl</kbd><kbd class="astro-j62ixfrn">K</kbd> </kbd> </button> <dialog style="padding:0" aria-label="Search" class="astro-j62ixfrn"> <div class="dialog-frame sl-flex astro-j62ixfrn">  <button data-close-modal="" class="sl-flex md:sl-hidden astro-j62ixfrn"> Cancel </button> <div class="search-container astro-j62ixfrn"> <div id="starlight__search" class="astro-j62ixfrn"><div class="pagefind-ui svelte-e9gkc3 pagefind-ui--reset"><form class="pagefind-ui__form svelte-e9gkc3" role="search" aria-label="Search this site" action="javascript:void(0);"><input class="pagefind-ui__search-input svelte-e9gkc3" type="text" placeholder="Search Khoj-o-Drone docs, ROS 2, PID, MuJoCo..." title="Search" autocapitalize="none" enterkeyhint="search"><button type="button" class="pagefind-ui__search-clear svelte-e9gkc3 pagefind-ui__suppressed">Clear</button><div class="pagefind-ui__drawer svelte-e9gkc3 pagefind-ui__hidden"></div></form></div></div></div></div></dialog> </site-search>  <script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script>   </div> <div class="sl-hidden md:sl-flex print:hidden right-group astro-ju2knpxt"> <div class="sl-flex social-icons astro-ju2knpxt"> <a href="https://github.com/eYantra-Robotics-Competition/eYRC_26-27_Khojo-Drone.git" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link astro-nokf36l6"><svg aria-hidden="true" class="eyantra-social-icon astro-nokf36l6 astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"></path></svg><span class="eyantra-social-label astro-nokf36l6">GitHub</span></a><a href="https://discuss.e-yantra.org/" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link astro-nokf36l6"> <svg class="eyantra-social-icon astro-nokf36l6" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" class="astro-nokf36l6"></path> <path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1" class="astro-nokf36l6"></path> </svg> <span class="eyantra-social-label astro-nokf36l6">Forum</span> </a> <a href="https://portal.e-yantra.org/" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link eyantra-portal astro-nokf36l6"> <svg class="eyantra-social-icon astro-nokf36l6" aria-hidden="true" viewBox="0 0 403.2 440.51"> <path fill="#E13236" d="M402.69 292.76c0.87,-34.21 0.45,-69.84 0,-104.91l0 -124.43c0,-10.38 -2.74,-20.18 -7.54,-28.71 -16.94,-44.96 -75.22,-33.38 -275.91,-33.35 -142.9,0.02 -117.49,-0.19 -117.49,290.07 0,174.46 -13.7,147.45 254.88,147.45 47.34,0 125.52,13.88 141.46,-39.32 2.96,-6.99 4.6,-14.66 4.6,-22.7l0 -84.1z" class="astro-nokf36l6"></path> <path fill="#FEFEFE" d="M329.89 188.04l0 -39.99c0.15,-18.61 -2.67,-34.3 -8.29,-46.97 -5.53,-12.41 -14.35,-21.99 -26.21,-28.42 -11.85,-6.48 -27.12,-9.8 -46,-9.8l-94.97 0c-18.21,0 -33.63,2.95 -46.49,8.48 -12.81,5.87 -22.57,14.77 -29.4,26.66 -6.91,11.94 -10.27,27.27 -10.27,46.3l0 150.33c-0.16,9.51 0.5,18.3 1.68,26.24 1.38,8.06 3.9,15.34 7.72,22.43 3.94,6.96 9.56,13.67 17.01,19.87 6.52,5.51 13.14,9.45 19.87,11.93 6.76,2.67 13.86,4.19 21.16,5.04 7.45,0.72 15.36,0.96 23.62,0.9l243.76 0 0 -54.64 -233.57 0c-4.39,0.16 -8.48,0 -12.03,0 -3.51,-0.38 -7.05,-0.86 -10.51,-2.14 -3.31,-0.97 -6.53,-2.9 -10.22,-5.39 -4.12,-3.34 -7.15,-6.78 -9.23,-10.35 -2.04,-3.58 -3.12,-7.52 -3.67,-11.76 -0.63,-4.13 -1.02,-8.91 -0.87,-14.24l0 -9.34 206.91 -85.14zm-55.25 -30.48l0 0 -152.23 62.97 0 -62.97c0,-10.3 2.19,-18.47 6.74,-24.36 4.29,-6.06 10.21,-10.11 17.75,-12.67 7.37,-2.35 15.81,-3.75 25.13,-3.51l59.82 0c7.93,-0.24 15.23,0.98 21.67,3.16 6.37,2.3 11.48,5.99 15.36,11.27 3.72,5.14 5.59,12.12 5.76,21.02l0 5.09z" class="astro-nokf36l6"></path> </svg> <span class="eyantra-social-label astro-nokf36l6">Portal</span> </a> </div> <button class="theme-switch astro-qatzhoqc" type="button" role="switch" aria-checked="false" aria-label="Switch between the dark and light appearance" title="Dark appearance — switch to light"> <span class="track astro-qatzhoqc"> <span class="thumb astro-qatzhoqc"> <svg class="ico ico-moon astro-qatzhoqc" viewBox="0 0 24 24" aria-hidden="true"> <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" class="astro-qatzhoqc"></path> </svg> <svg class="ico ico-sun astro-qatzhoqc" viewBox="0 0 24 24" aria-hidden="true"> <circle cx="12" cy="12" r="4.6" class="astro-qatzhoqc"></circle> <path d="M12 1.6v2.6M12 19.8v2.6M4.0 4.0l1.9 1.9M18.1 18.1l1.9 1.9M1.6 12h2.6M19.8 12h2.6M4.0 20.0l1.9-1.9M18.1 5.9l1.9-1.9" class="astro-qatzhoqc"></path> </svg> </span> </span> </button> <script>
+	/* Starlight renders this component into more than one header slot (desktop
+	   and mobile), so this script runs once per instance. Everything below is
+	   therefore written to be idempotent: switches are bound individually and
+	   flagged, and the document-level listeners are registered only once. */
+	(function () {
+		var KEY = 'starlight-theme';
+
+		function current() {
+			return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+		}
+
+		function paintAll() {
+			var isLight = current() === 'light';
+			document.querySelectorAll('.theme-switch').forEach(function (el) {
+				el.setAttribute('aria-checked', isLight ? 'true' : 'false');
+				el.title = isLight ? 'Light appearance — switch to dark' : 'Dark appearance — switch to light';
+			});
+		}
+
+		function apply(theme) {
+			var root = document.documentElement;
+
+			/* Suppress transitions for the frame the palette changes in.
+			   Several elements (sidebar rows, table cells) transition
+			   `background` for their hover affordance. When that background is a
+			   var() token and the token itself changes, the transition latches
+			   the old computed colour and the element never repaints — the row
+			   stays light on a dark page. Killing transitions across the swap
+			   avoids that, and also stops the whole page cross-fading. */
+			root.classList.add('theme-switching');
+			root.dataset.theme = theme;
+			try {
+				localStorage.setItem(KEY, theme);
+			} catch (_) {}
+			paintAll();
+
+			/* Two frames: one for the new palette to be applied, one to let it
+			   paint before transitions are allowed back. */
+			requestAnimationFrame(function () {
+				requestAnimationFrame(function () {
+					root.classList.remove('theme-switching');
+				});
+			});
+		}
+
+		document.querySelectorAll('.theme-switch').forEach(function (el) {
+			if (el.dataset.bound) return;   // a sibling instance already wired this one
+			el.dataset.bound = '1';
+			el.addEventListener('click', function () {
+				apply(current() === 'light' ? 'dark' : 'light');
+			});
+		});
+
+		if (!window.__kcThemeSwitchInit) {
+			window.__kcThemeSwitchInit = true;
+
+			/* Keep every switch in sync if anything else flips the attribute
+			   (Starlight's own provider, another tab, back/forward cache). */
+			new MutationObserver(function (ms) {
+				ms.forEach(function (m) {
+					if (m.attributeName === 'data-theme') paintAll();
+				});
+			}).observe(document.documentElement, { attributes: true });
+
+			window.addEventListener('storage', function (e) {
+				if (e.key === KEY && e.newValue) {
+					apply(e.newValue === 'light' ? 'light' : 'dark');
+				}
+			});
+		}
+
+		paintAll();
+	})();
+</script> <script type="module">class s extends HTMLElement{constructor(){super();const e=this.querySelector("select");e&&(e.addEventListener("change",t=>{t.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=t.currentTarget.value)}),window.addEventListener("pageshow",t=>{if(!t.persisted)return;const n=e.querySelector("option[selected]")?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}}customElements.define("starlight-lang-select",s);</script> </div> </div></header> <nav class="sidebar print:hidden astro-2ddd5d4e" aria-label="Main"> <starlight-menu-button class="print:hidden astro-kwevkjgu"> <button aria-expanded="false" aria-label="Menu" aria-controls="starlight__sidebar" class="sl-flex md:sl-hidden astro-kwevkjgu"> <svg aria-hidden="true" class="open-menu astro-kwevkjgu astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"></path></svg> <svg aria-hidden="true" class="close-menu astro-kwevkjgu astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"></path></svg> </button> </starlight-menu-button> <script type="module">class s extends HTMLElement{constructor(){super(),this.btn=this.querySelector("button"),this.btn.addEventListener("click",()=>this.toggleExpanded());const t=this.closest("nav");t&&t.addEventListener("keyup",e=>this.closeOnEscape(e))}setExpanded(t){this.setAttribute("aria-expanded",String(t)),document.body.toggleAttribute("data-mobile-menu-expanded",t)}toggleExpanded(){this.setExpanded(this.getAttribute("aria-expanded")!=="true")}closeOnEscape(t){t.code==="Escape"&&(this.setExpanded(!1),this.btn.focus())}}customElements.define("starlight-menu-button",s);</script>  <div id="starlight__sidebar" class="sidebar-pane astro-2ddd5d4e"> <div class="sidebar-content sl-flex astro-2ddd5d4e"> <sl-sidebar-state-persist data-hash="0ynu3nr" class="astro-zb47adwq"> <script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script>  <ul class="top-level astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../timeline/index.html" class="large astro-s2eubkfz"> <span class="astro-s2eubkfz">Competition Timeline</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../forum/index.html" class="large astro-s2eubkfz"> <span class="astro-s2eubkfz">Discussion Forum</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../announcements/index.html" class="large astro-s2eubkfz"> <span class="astro-s2eubkfz">Announcements</span>  </a> </li><li class="astro-s2eubkfz"> <details open="" class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Learnings</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="0"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <details class="astro-s2eubkfz" open=""> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Linux Basics</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="1"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/linux/linux/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (Linux)</span>  </a> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz" open=""> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Intro to Linux</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="2"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/linux/learn-linux-file-system/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Linux File System Directories</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/linux/learn-linux-file-permissions/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Linux File Permissions</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/linux/learn-linux-command/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Linux Commands</span>  </a> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Shell Scripting</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="3"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/linux/shell_scripting/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (Shell Scripting)</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/linux/shell_scripting_example/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Example 1</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/linux/shell_scripting_example2/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Example 2</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/linux/system-python/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">System Python</span>  </a> </li> </ul> </details> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Programming Languages</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="4"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Python</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="5"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/python/python/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (Python)</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/python/py_tutorials/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Python Tutorials</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">C++</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="6"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/c/c/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (C++)</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/c/cpp_tutorials/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">C++ Tutorials</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/c/cpp_books/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">C++ Books</span>  </a> </li> </ul> </details> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">ROS 2 &amp; MuJoCo</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="7"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">ROS 2</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="8"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/ros/ros/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (ROS 2)</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/ros/ros2_concepts/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">ROS 2 Concepts</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/ros/ros2_tutorials/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">ROS 2 Tutorials</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/ros/turtlesim_tutorials/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Turtlesim Resources</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/ros/ros_books/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Books for ROS</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">MuJoCo</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="9"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/mujoco/mujoco/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (MuJoCo)</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/mujoco/mujoco_concepts/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">MuJoCo Concepts</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/mujoco/mujoco_tutorials/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">MuJoCo Tutorials</span>  </a> </li> </ul> </details> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Quadcopters</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="10"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/quadcopter/quadcopters/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Intro to Quadcopters</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/quadcopter/swift_model/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Understanding the Swift Pico model in mujoco simulator</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details open="" class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Control Systems</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="11"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/control_systems/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (Control Systems)</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/intro/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Intro to Controls</span>  </a> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">System Modelling</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="12"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/maths_model/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (System Modelling)</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/example_models/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Examples</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/stability/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Stability of a System</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/sp_modelling/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">A simple pendulum - Modelling and Analysis</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/pid_drones/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">PID Controller</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/lqr_drones/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">LQR Controller</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/control_system/control_for_quads/index.html" aria-current="page" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Quadcopter Control</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Image Processing</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="13"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/image_processing/image_processing/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Intro to Image Processing</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/image_processing/opencv_py/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">OpenCV Python</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/image_processing/ros_opencv/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">ROS-OpenCV</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Path Planning</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="14"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../learnings/path_planning/path_planning/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview (Path Planning)</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/path_planning/search_based_algos/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Search-Based Algorithms</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/path_planning/sampling_based_algos/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Sampling-Based Algorithms</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/github/git_github/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Git and GitHub</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../learnings/coding_standard/coding_std/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Coding Standards</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Stage 1</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="15"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/introduction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Introduction</span>  </a> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 0</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="16"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_0/overview/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_0/instruction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Instruction</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_0/submission/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Submission</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_0/bonus_task0/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Bonus Task</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details open="" class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 1</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="17"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_1/overview/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview</span>  </a> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 1A</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="18"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_1/task1a/instruction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Instruction</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_1/task1a/submission/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Submission</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 1B</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="19"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_1/task1b/instruction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Instruction</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_1/task1b/submission/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Submission</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 1C</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="20"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_1/task1c/instruction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Instruction</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_1/task1c/submission/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Submission</span>  </a> </li> </ul> </details> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details open="" class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 2</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="21"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_2/overview/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview</span>  </a> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 2A</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="22"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_2/task2a/instruction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Instruction</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_2/task2a/submission/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Submission</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 2B</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="23"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_2/task2b/instruction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Instruction</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_2/task2b/submission/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Submission</span>  </a> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 2C</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="24"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_2/task2c/instruction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Instruction</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_2/task2c/submission/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Submission</span>  </a> </li> </ul> </details> </li> </ul> </details> </li><li class="astro-s2eubkfz"> <details open="" class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 3</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="25"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_3/overview/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Overview</span>  </a> </li><li class="astro-s2eubkfz"> <details class="astro-s2eubkfz"> <summary class="astro-s2eubkfz"> <span class="group-label astro-s2eubkfz"> <span class="large astro-s2eubkfz">Task 3A</span>  </span> <svg aria-hidden="true" class="caret astro-s2eubkfz astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg> </summary> <sl-sidebar-restore data-index="26"></sl-sidebar-restore> <ul class="astro-s2eubkfz"> <li class="astro-s2eubkfz"> <a href="../../../stage_1/task_3/task3a/instruction/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Instruction</span>  </a> </li><li class="astro-s2eubkfz"> <a href="../../../stage_1/task_3/task3a/submission/index.html" class="astro-s2eubkfz"> <span class="astro-s2eubkfz">Submission</span>  </a> </li> </ul> </details> </li> </ul> </details> </li> </ul> </details> </li> </ul>  <script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script> </sl-sidebar-state-persist> <div class="md:sl-hidden"> <div class="mobile-preferences sl-flex astro-cblrelun"> <div class="social-icons astro-cblrelun"> <a href="https://github.com/eYantra-Robotics-Competition/eYRC_26-27_Khojo-Drone.git" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link astro-nokf36l6"><svg aria-hidden="true" class="eyantra-social-icon astro-nokf36l6 astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"></path></svg><span class="eyantra-social-label astro-nokf36l6">GitHub</span></a><a href="https://discuss.e-yantra.org/" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link astro-nokf36l6"> <svg class="eyantra-social-icon astro-nokf36l6" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" class="astro-nokf36l6"></path> <path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1" class="astro-nokf36l6"></path> </svg> <span class="eyantra-social-label astro-nokf36l6">Forum</span> </a> <a href="https://portal.e-yantra.org/" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link eyantra-portal astro-nokf36l6"> <svg class="eyantra-social-icon astro-nokf36l6" aria-hidden="true" viewBox="0 0 403.2 440.51"> <path fill="#E13236" d="M402.69 292.76c0.87,-34.21 0.45,-69.84 0,-104.91l0 -124.43c0,-10.38 -2.74,-20.18 -7.54,-28.71 -16.94,-44.96 -75.22,-33.38 -275.91,-33.35 -142.9,0.02 -117.49,-0.19 -117.49,290.07 0,174.46 -13.7,147.45 254.88,147.45 47.34,0 125.52,13.88 141.46,-39.32 2.96,-6.99 4.6,-14.66 4.6,-22.7l0 -84.1z" class="astro-nokf36l6"></path> <path fill="#FEFEFE" d="M329.89 188.04l0 -39.99c0.15,-18.61 -2.67,-34.3 -8.29,-46.97 -5.53,-12.41 -14.35,-21.99 -26.21,-28.42 -11.85,-6.48 -27.12,-9.8 -46,-9.8l-94.97 0c-18.21,0 -33.63,2.95 -46.49,8.48 -12.81,5.87 -22.57,14.77 -29.4,26.66 -6.91,11.94 -10.27,27.27 -10.27,46.3l0 150.33c-0.16,9.51 0.5,18.3 1.68,26.24 1.38,8.06 3.9,15.34 7.72,22.43 3.94,6.96 9.56,13.67 17.01,19.87 6.52,5.51 13.14,9.45 19.87,11.93 6.76,2.67 13.86,4.19 21.16,5.04 7.45,0.72 15.36,0.96 23.62,0.9l243.76 0 0 -54.64 -233.57 0c-4.39,0.16 -8.48,0 -12.03,0 -3.51,-0.38 -7.05,-0.86 -10.51,-2.14 -3.31,-0.97 -6.53,-2.9 -10.22,-5.39 -4.12,-3.34 -7.15,-6.78 -9.23,-10.35 -2.04,-3.58 -3.12,-7.52 -3.67,-11.76 -0.63,-4.13 -1.02,-8.91 -0.87,-14.24l0 -9.34 206.91 -85.14zm-55.25 -30.48l0 0 -152.23 62.97 0 -62.97c0,-10.3 2.19,-18.47 6.74,-24.36 4.29,-6.06 10.21,-10.11 17.75,-12.67 7.37,-2.35 15.81,-3.75 25.13,-3.51l59.82 0c7.93,-0.24 15.23,0.98 21.67,3.16 6.37,2.3 11.48,5.99 15.36,11.27 3.72,5.14 5.59,12.12 5.76,21.02l0 5.09z" class="astro-nokf36l6"></path> </svg> <span class="eyantra-social-label astro-nokf36l6">Portal</span> </a> </div> <button class="theme-switch astro-qatzhoqc" type="button" role="switch" aria-checked="false" aria-label="Switch between the dark and light appearance" title="Dark appearance — switch to light"> <span class="track astro-qatzhoqc"> <span class="thumb astro-qatzhoqc"> <svg class="ico ico-moon astro-qatzhoqc" viewBox="0 0 24 24" aria-hidden="true"> <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" class="astro-qatzhoqc"></path> </svg> <svg class="ico ico-sun astro-qatzhoqc" viewBox="0 0 24 24" aria-hidden="true"> <circle cx="12" cy="12" r="4.6" class="astro-qatzhoqc"></circle> <path d="M12 1.6v2.6M12 19.8v2.6M4.0 4.0l1.9 1.9M18.1 18.1l1.9 1.9M1.6 12h2.6M19.8 12h2.6M4.0 20.0l1.9-1.9M18.1 5.9l1.9-1.9" class="astro-qatzhoqc"></path> </svg> </span> </span> </button> <script>
+	/* Starlight renders this component into more than one header slot (desktop
+	   and mobile), so this script runs once per instance. Everything below is
+	   therefore written to be idempotent: switches are bound individually and
+	   flagged, and the document-level listeners are registered only once. */
+	(function () {
+		var KEY = 'starlight-theme';
+
+		function current() {
+			return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+		}
+
+		function paintAll() {
+			var isLight = current() === 'light';
+			document.querySelectorAll('.theme-switch').forEach(function (el) {
+				el.setAttribute('aria-checked', isLight ? 'true' : 'false');
+				el.title = isLight ? 'Light appearance — switch to dark' : 'Dark appearance — switch to light';
+			});
+		}
+
+		function apply(theme) {
+			var root = document.documentElement;
+
+			/* Suppress transitions for the frame the palette changes in.
+			   Several elements (sidebar rows, table cells) transition
+			   `background` for their hover affordance. When that background is a
+			   var() token and the token itself changes, the transition latches
+			   the old computed colour and the element never repaints — the row
+			   stays light on a dark page. Killing transitions across the swap
+			   avoids that, and also stops the whole page cross-fading. */
+			root.classList.add('theme-switching');
+			root.dataset.theme = theme;
+			try {
+				localStorage.setItem(KEY, theme);
+			} catch (_) {}
+			paintAll();
+
+			/* Two frames: one for the new palette to be applied, one to let it
+			   paint before transitions are allowed back. */
+			requestAnimationFrame(function () {
+				requestAnimationFrame(function () {
+					root.classList.remove('theme-switching');
+				});
+			});
+		}
+
+		document.querySelectorAll('.theme-switch').forEach(function (el) {
+			if (el.dataset.bound) return;   // a sibling instance already wired this one
+			el.dataset.bound = '1';
+			el.addEventListener('click', function () {
+				apply(current() === 'light' ? 'dark' : 'light');
+			});
+		});
+
+		if (!window.__kcThemeSwitchInit) {
+			window.__kcThemeSwitchInit = true;
+
+			/* Keep every switch in sync if anything else flips the attribute
+			   (Starlight's own provider, another tab, back/forward cache). */
+			new MutationObserver(function (ms) {
+				ms.forEach(function (m) {
+					if (m.attributeName === 'data-theme') paintAll();
+				});
+			}).observe(document.documentElement, { attributes: true });
+
+			window.addEventListener('storage', function (e) {
+				if (e.key === KEY && e.newValue) {
+					apply(e.newValue === 'light' ? 'light' : 'dark');
+				}
+			});
+		}
+
+		paintAll();
+	})();
+</script>  </div> </div> </div> </div> </nav> <div class="main-frame astro-2ddd5d4e">  <script type="module">const a=document.getElementById("starlight__sidebar"),n=a?.querySelector("sl-sidebar-state-persist"),o="sl-sidebar-state",i=()=>{let t=[];const e=n?.dataset.hash||"";try{const s=sessionStorage.getItem(o),r=JSON.parse(s||"{}");Array.isArray(r.open)&&r.hash===e&&(t=r.open)}catch{}return{hash:e,open:t,scroll:a?.scrollTop||0}},c=t=>{try{sessionStorage.setItem(o,JSON.stringify(t))}catch{}},d=()=>c(i()),l=(t,e)=>{const s=i();s.open[e]=t,c(s)};n?.addEventListener("click",t=>{if(!(t.target instanceof Element))return;const e=t.target.closest("summary")?.closest("details");if(!e)return;const s=e.querySelector("sl-sidebar-restore"),r=parseInt(s?.dataset.index||"");isNaN(r)||l(!e.open,r)});addEventListener("visibilitychange",()=>{document.visibilityState==="hidden"&&d()});addEventListener("pageHide",d);</script> <div class="lg:sl-flex astro-glkeofvl"> <aside class="right-sidebar-container print:hidden astro-glkeofvl"> <div class="right-sidebar astro-glkeofvl"> <div class="lg:sl-hidden astro-gcpech3z"><mobile-starlight-toc data-min-h="2" data-max-h="3" class="astro-loht4wgl"><nav aria-labelledby="starlight__on-this-page--mobile" class="astro-loht4wgl"><details id="starlight__mobile-toc" class="astro-loht4wgl"><summary id="starlight__on-this-page--mobile" class="sl-flex astro-loht4wgl"><span class="toggle sl-flex astro-loht4wgl">On this page<svg aria-hidden="true" class="caret astro-loht4wgl astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"></path></svg></span><span class="display-current astro-loht4wgl"> Overview </span></summary><div class="dropdown astro-loht4wgl"><ul class="isMobile astro-q5bvdq6l" style="--depth: 0;"> <li class="astro-q5bvdq6l" style="--depth: 0;"> <a href="../../../learnings/control_system/control_for_quads/index.html#_top" class="astro-q5bvdq6l" style="--depth: 0;"> <span class="astro-q5bvdq6l" style="--depth: 0;">Overview</span> </a>  </li><li class="astro-q5bvdq6l" style="--depth: 0;"> <a href="../../../learnings/control_system/control_for_quads/index.html#quadcopter-dynamics" class="astro-q5bvdq6l" style="--depth: 0;"> <span class="astro-q5bvdq6l" style="--depth: 0;">Quadcopter Dynamics</span> </a> <ul class="isMobile astro-q5bvdq6l" style="--depth: 1;"> <li class="astro-q5bvdq6l" style="--depth: 1;"> <a href="../../../learnings/control_system/control_for_quads/index.html#degrees-of-freedom" class="astro-q5bvdq6l" style="--depth: 1;"> <span class="astro-q5bvdq6l" style="--depth: 1;">Degrees of Freedom</span> </a>  </li><li class="astro-q5bvdq6l" style="--depth: 1;"> <a href="../../../learnings/control_system/control_for_quads/index.html#equations-of-motion-via-euler-lagrange" class="astro-q5bvdq6l" style="--depth: 1;"> <span class="astro-q5bvdq6l" style="--depth: 1;">Equations of Motion via Euler-Lagrange</span> </a>  </li> </ul> </li><li class="astro-q5bvdq6l" style="--depth: 0;"> <a href="../../../learnings/control_system/control_for_quads/index.html#quadcopter-operation" class="astro-q5bvdq6l" style="--depth: 0;"> <span class="astro-q5bvdq6l" style="--depth: 0;">Quadcopter Operation</span> </a> <ul class="isMobile astro-q5bvdq6l" style="--depth: 1;"> <li class="astro-q5bvdq6l" style="--depth: 1;"> <a href="../../../learnings/control_system/control_for_quads/index.html#overview" class="astro-q5bvdq6l" style="--depth: 1;" aria-current="true"> <span class="astro-q5bvdq6l" style="--depth: 1;">Overview</span> </a>  </li><li class="astro-q5bvdq6l" style="--depth: 1;"> <a href="../../../learnings/control_system/control_for_quads/index.html#attitude-controller" class="astro-q5bvdq6l toc-last-link" style="--depth: 1;"> <span class="astro-q5bvdq6l" style="--depth: 1;">Attitude Controller</span> </a>  </li> </ul> </li> </ul></div></details></nav></mobile-starlight-toc></div><div class="right-sidebar-panel sl-hidden lg:sl-block astro-gcpech3z"><div class="sl-container astro-gcpech3z"><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul class="astro-q5bvdq6l" style="--depth: 0;"> <li class="astro-q5bvdq6l" style="--depth: 0;"> <a href="../../../learnings/control_system/control_for_quads/index.html#_top" class="astro-q5bvdq6l" style="--depth: 0;"> <span class="astro-q5bvdq6l" style="--depth: 0;">Overview</span> </a>  </li><li class="astro-q5bvdq6l" style="--depth: 0;"> <a href="../../../learnings/control_system/control_for_quads/index.html#quadcopter-dynamics" class="astro-q5bvdq6l" style="--depth: 0;"> <span class="astro-q5bvdq6l" style="--depth: 0;">Quadcopter Dynamics</span> </a> <ul class="astro-q5bvdq6l" style="--depth: 1;"> <li class="astro-q5bvdq6l" style="--depth: 1;"> <a href="../../../learnings/control_system/control_for_quads/index.html#degrees-of-freedom" class="astro-q5bvdq6l" style="--depth: 1;"> <span class="astro-q5bvdq6l" style="--depth: 1;">Degrees of Freedom</span> </a>  </li><li class="astro-q5bvdq6l" style="--depth: 1;"> <a href="../../../learnings/control_system/control_for_quads/index.html#equations-of-motion-via-euler-lagrange" class="astro-q5bvdq6l" style="--depth: 1;"> <span class="astro-q5bvdq6l" style="--depth: 1;">Equations of Motion via Euler-Lagrange</span> </a>  </li> </ul> </li><li class="astro-q5bvdq6l" style="--depth: 0;"> <a href="../../../learnings/control_system/control_for_quads/index.html#quadcopter-operation" class="astro-q5bvdq6l" style="--depth: 0;"> <span class="astro-q5bvdq6l" style="--depth: 0;">Quadcopter Operation</span> </a> <ul class="astro-q5bvdq6l" style="--depth: 1;"> <li class="astro-q5bvdq6l" style="--depth: 1;"> <a href="../../../learnings/control_system/control_for_quads/index.html#overview" class="astro-q5bvdq6l" style="--depth: 1;" aria-current="true"> <span class="astro-q5bvdq6l" style="--depth: 1;">Overview</span> </a>  </li><li class="astro-q5bvdq6l" style="--depth: 1;"> <a href="../../../learnings/control_system/control_for_quads/index.html#attitude-controller" class="astro-q5bvdq6l toc-last-link" style="--depth: 1;"> <span class="astro-q5bvdq6l" style="--depth: 1;">Attitude Controller</span> </a>  </li> </ul> </li> </ul></nav></starlight-toc></div></div> </div> </aside> <div class="main-pane astro-glkeofvl">  <main data-pagefind-body="" class="astro-df467wkw" lang="en" dir="ltr">    <div class="content-panel astro-c73algxb"> <div class="sl-container astro-c73algxb"> <nav class="breadcrumb not-content astro-qt7vmvhg" aria-label="Breadcrumb"><ol class="astro-qt7vmvhg"><li class="astro-qt7vmvhg"><a href="../../../index.html" class="astro-qt7vmvhg">Khoj-o-Drone</a></li><li class="astro-qt7vmvhg"><a href="../../../learnings/linux/linux/index.html" class="astro-qt7vmvhg">Learnings</a></li><li class="astro-qt7vmvhg"><a href="../../../learnings/control_system/control_systems/index.html" aria-current="page" class="astro-qt7vmvhg">Control Systems</a></li></ol></nav><h1 id="_top" class="astro-qt7vmvhg">Quadcopters Control</h1> </div> </div> <div class="content-panel astro-c73algxb"> <div class="sl-container astro-c73algxb"> <div class="sl-markdown-content"> <div class="sl-heading-wrapper level-h2"><h2 id="quadcopter-dynamics">Quadcopter Dynamics</h2><a class="sl-anchor-link" href="../../../learnings/control_system/control_for_quads/index.html#quadcopter-dynamics"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentcolor" d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 0 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 1 0-1.42-1.42Zm8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 0 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 1 0 1.42 1.42l3.88-3.89a4.49 4.49 0 0 0 0-6.33ZM8.83 15.17a1 1 0 0 0 1.1.22 1 1 0 0 0 .32-.22l4.92-4.92a1 1 0 0 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42Z"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Quadcopter Dynamics”</span></a></div>
+<p>Our aim is to study the physical model of the quadcopter and derive the <strong>mathematical model</strong>, i.e., the <strong>equations of motion</strong>, using the <strong>Euler-Lagrange</strong> method. In this section, we will be looking at the translational dynamics of the quadcopter.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="degrees-of-freedom">Degrees of Freedom</h3><a class="sl-anchor-link" href="../../../learnings/control_system/control_for_quads/index.html#degrees-of-freedom"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentcolor" d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 0 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 1 0-1.42-1.42Zm8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 0 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 1 0 1.42 1.42l3.88-3.89a4.49 4.49 0 0 0 0-6.33ZM8.83 15.17a1 1 0 0 0 1.1.22 1 1 0 0 0 .32-.22l4.92-4.92a1 1 0 0 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42Z"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Degrees of Freedom”</span></a></div>
+<p>A quadcopter moves and orients itself in <strong>three-dimensional space</strong>, which requires describing both its <strong>position</strong> and <strong>orientation</strong>.</p>
+<p>The <strong>position</strong> of the quadcopter is defined by three translational coordinates:</p>
+<ul>
+<li><strong>x</strong>: forward–backward motion</li>
+<li><strong>y</strong>: left–right motion</li>
+<li><strong>z</strong>: up–down motion (altitude)</li>
+</ul>
+<p>The <strong>orientation</strong> of the quadcopter is described by three rotational coordinates, often called <strong>Euler angles</strong>:</p>
+<ul>
+<li><strong>Roll</strong> (<strong>ϕ</strong>): rotation about the x-axis</li>
+<li><strong>Pitch</strong> (<strong>θ</strong>): rotation about the y-axis</li>
+<li><strong>Yaw</strong> (<strong>ψ</strong>): rotation about the z-axis</li>
+</ul>
+<p>Together, these six variables (x,y,z,ϕ,θ,ψ) represent the <strong>six degrees of freedom (DOF)</strong> of the quadcopter. They can be controlled by adjusting the speeds of the four rotors.</p>
+<aside aria-label="Reference Frames" class="starlight-aside starlight-aside--note"><p class="starlight-aside__title" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" class="starlight-aside__icon"><path d="M12 11C11.7348 11 11.4804 11.1054 11.2929 11.2929C11.1054 11.4804 11 11.7348 11 12V16C11 16.2652 11.1054 16.5196 11.2929 16.7071C11.4804 16.8946 11.7348 17 12 17C12.2652 17 12.5196 16.8946 12.7071 16.7071C12.8946 16.5196 13 16.2652 13 16V12C13 11.7348 12.8946 11.4804 12.7071 11.2929C12.5196 11.1054 12.2652 11 12 11ZM12.38 7.08C12.1365 6.97998 11.8635 6.97998 11.62 7.08C11.4973 7.12759 11.3851 7.19896 11.29 7.29C11.2017 7.3872 11.1306 7.49882 11.08 7.62C11.024 7.73868 10.9966 7.86882 11 8C10.9992 8.13161 11.0245 8.26207 11.0742 8.38391C11.124 8.50574 11.1973 8.61656 11.29 8.71C11.3872 8.79833 11.4988 8.86936 11.62 8.92C11.7715 8.98224 11.936 9.00632 12.099 8.99011C12.2619 8.97391 12.4184 8.91792 12.5547 8.82707C12.691 8.73622 12.8029 8.61328 12.8805 8.46907C12.9582 8.32486 12.9992 8.16378 13 8C12.9963 7.73523 12.8927 7.48163 12.71 7.29C12.6149 7.19896 12.5028 7.12759 12.38 7.08ZM12 2C10.0222 2 8.08879 2.58649 6.4443 3.6853C4.79981 4.78412 3.51809 6.3459 2.76121 8.17317C2.00433 10.0004 1.8063 12.0111 2.19215 13.9509C2.578 15.8907 3.53041 17.6725 4.92894 19.0711C6.32746 20.4696 8.10929 21.422 10.0491 21.8079C11.9889 22.1937 13.9996 21.9957 15.8268 21.2388C17.6541 20.4819 19.2159 19.2002 20.3147 17.5557C21.4135 15.9112 22 13.9778 22 12C22 10.6868 21.7413 9.38642 21.2388 8.17317C20.7363 6.95991 19.9997 5.85752 19.0711 4.92893C18.1425 4.00035 17.0401 3.26375 15.8268 2.7612C14.6136 2.25866 13.3132 2 12 2ZM12 20C10.4178 20 8.87104 19.5308 7.55544 18.6518C6.23985 17.7727 5.21447 16.5233 4.60897 15.0615C4.00347 13.5997 3.84504 11.9911 4.15372 10.4393C4.4624 8.88743 5.22433 7.46197 6.34315 6.34315C7.46197 5.22433 8.88743 4.4624 10.4393 4.15372C11.9911 3.84504 13.5997 4.00346 15.0615 4.60896C16.5233 5.21447 17.7727 6.23984 18.6518 7.55544C19.5308 8.87103 20 10.4177 20 12C20 14.1217 19.1572 16.1566 17.6569 17.6569C16.1566 19.1571 14.1217 20 12 20Z"></path></svg>Reference Frames</p><div class="starlight-aside__content"><p>Two frames of reference are important: the <strong>Inertial Reference Frame</strong> and the <strong>Body-Fixed Reference Frame</strong>.</p><p>We take a frame of reference attached to the surface of the earth as the <strong>Inertial Reference Frame</strong> since the accelerations due to the rotation and translation of the earth are negligible compared to the accelerations of the quadcopter.</p><p>A <strong>Body-Fixed Reference Frame</strong> is necessary as the aerodynamic forces act on the quadcopter body and IMU sensors (e.g., gyroscopes, accelerometers) measure quantities relative to the body-fixed reference frame.</p></div></aside>
+<div class="sl-heading-wrapper level-h3"><h3 id="equations-of-motion-via-euler-lagrange">Equations of Motion via Euler-Lagrange</h3><a class="sl-anchor-link" href="../../../learnings/control_system/control_for_quads/index.html#equations-of-motion-via-euler-lagrange"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentcolor" d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 0 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 1 0-1.42-1.42Zm8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 0 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 1 0 1.42 1.42l3.88-3.89a4.49 4.49 0 0 0 0-6.33ZM8.83 15.17a1 1 0 0 0 1.1.22 1 1 0 0 0 .32-.22l4.92-4.92a1 1 0 0 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42Z"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Equations of Motion via Euler-Lagrange”</span></a></div>
+<p>Using the Euler-Lagrange method, we now calculate the equations of motion for the quadcopter.</p>
+<p><strong>Potential Energy:</strong></p>
+<p><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>V</mi><mo>=</mo><mi>m</mi><mi>g</mi><mi>z</mi></mrow><annotation encoding="application/x-tex">V = mgz</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.2222em;">V</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal">m</span><span class="mord mathnormal" style="margin-right:0.0359em;">g</span><span class="mord mathnormal" style="margin-right:0.044em;">z</span></span></span></span></p>
+<p><strong>Kinetic Energy:</strong></p>
+<span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>T</mi><mo>=</mo><mstyle scriptlevel="0" displaystyle="false"><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle><mi>m</mi><msup><mi mathvariant="bold">v</mi><mn>2</mn></msup><mo>+</mo><mstyle scriptlevel="0" displaystyle="false"><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle><mo fence="false" stretchy="true" minsize="1.8em" maxsize="1.8em">(</mo><msub><mi>I</mi><mi>x</mi></msub><msubsup><mi>ω</mi><mi>x</mi><mn>2</mn></msubsup><mo>+</mo><msub><mi>I</mi><mi>y</mi></msub><msubsup><mi>ω</mi><mi>y</mi><mn>2</mn></msubsup><mo>+</mo><msub><mi>I</mi><mi>z</mi></msub><msubsup><mi>ω</mi><mi>z</mi><mn>2</mn></msubsup><mo>+</mo><msub><mi>I</mi><mrow><mi>x</mi><mi>y</mi></mrow></msub><mtext> </mtext><msub><mi>ω</mi><mi>x</mi></msub><msub><mi>ω</mi><mi>y</mi></msub><mo>+</mo><msub><mi>I</mi><mrow><mi>y</mi><mi>z</mi></mrow></msub><mtext> </mtext><msub><mi>ω</mi><mi>y</mi></msub><msub><mi>ω</mi><mi>z</mi></msub><mo>+</mo><msub><mi>I</mi><mrow><mi>z</mi><mi>x</mi></mrow></msub><mtext> </mtext><msub><mi>ω</mi><mi>z</mi></msub><msub><mi>ω</mi><mi>x</mi></msub><mo fence="false" stretchy="true" minsize="1.8em" maxsize="1.8em">)</mo></mrow><annotation encoding="application/x-tex">T = \tfrac{1}{2} m \mathbf{v}^2 
++ \tfrac{1}{2} \Big( 
+I_x \omega_x^2 
++ I_y \omega_y^2 
++ I_z \omega_z^2 
++ I_{xy} \, \omega_x \omega_y 
++ I_{yz} \, \omega_y \omega_z 
++ I_{zx} \, \omega_z \omega_x 
+\Big)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.1389em;">T</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.2091em;vertical-align:-0.345em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8451em;"><span style="top:-2.655em;"><span class="pstrut" style="height:3em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">2</span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.394em;"><span class="pstrut" style="height:3em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">1</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.345em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mord mathnormal">m</span><span class="mord"><span class="mord mathbf" style="margin-right:0.016em;">v</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8641em;"><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.8em;vertical-align:-0.65em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8451em;"><span style="top:-2.655em;"><span class="pstrut" style="height:3em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">2</span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.394em;"><span class="pstrut" style="height:3em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">1</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.345em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mord"><span class="delimsizing size2">(</span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">x</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8641em;"><span style="top:-2.453em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">x</span></span></span><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.247em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.2472em;vertical-align:-0.3831em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8641em;"><span style="top:-2.453em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span></span></span><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.3831em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.1111em;vertical-align:-0.247em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8641em;"><span style="top:-2.453em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span></span></span><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.247em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">x</span><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">x</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.8em;vertical-align:-0.65em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span><span class="mord mathnormal mtight">x</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">x</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="delimsizing size2">)</span></span></span></span></span></span>
+<ul>
+<li>
+<p>First term: translational kinetic energy.</p>
+</li>
+<li>
+<p>Second term: rotational kinetic energy (inertia tensor in body-fixed coordinates).</p>
+</li>
+</ul>
+<p>Here, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>ω</mi><mi>x</mi></msub><mo separator="true">,</mo><msub><mi>ω</mi><mi>y</mi></msub><mo separator="true">,</mo><msub><mi>ω</mi><mi>z</mi></msub></mrow><annotation encoding="application/x-tex">\omega_x, \omega_y, \omega_z</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7167em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">x</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0359em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span> are the angular velocity components in the <strong>body-fixed frame</strong>.</p>
+<p>The cross terms <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>I</mi><mrow><mi>x</mi><mi>y</mi></mrow></msub><mo separator="true">,</mo><msub><mi>I</mi><mrow><mi>y</mi><mi>z</mi></mrow></msub><mo separator="true">,</mo><msub><mi>I</mi><mrow><mi>z</mi><mi>x</mi></mrow></msub></mrow><annotation encoding="application/x-tex">I_{xy}, I_{yz}, I_{zx}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">x</span><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.0359em;">y</span><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.0785em;">I</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0785em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.044em;">z</span><span class="mord mathnormal mtight">x</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span> represent the <strong>products of inertia</strong>.</p>
+<p>Here we are only considering the translational equations of motion, so only consider the translational kinetic energy (first term) for deriving the equations of motion.</p>
+<p>You practiced this exact pipeline — Euler-Lagrange to equations of motion, then linearization, then state-space — on the simple pendulum earlier; now apply it to the quadcopter, a more complex real-world system.</p>
+<aside aria-label="To Do" class="starlight-aside starlight-aside--tip"><p class="starlight-aside__title" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" class="starlight-aside__icon"><path fill-rule="evenodd" clip-rule="evenodd" d="M1.43909 8.85483L1.44039 8.85354L4.96668 5.33815C5.30653 4.99386 5.7685 4.79662 6.2524 4.78972L6.26553 4.78963L12.9014 4.78962L13.8479 3.84308C16.9187 0.772319 20.0546 0.770617 21.4678 0.975145C21.8617 1.02914 22.2271 1.21053 22.5083 1.4917C22.7894 1.77284 22.9708 2.13821 23.0248 2.53199C23.2294 3.94517 23.2278 7.08119 20.1569 10.1521L19.2107 11.0983V17.7338L19.2106 17.7469C19.2037 18.2308 19.0067 18.6933 18.6624 19.0331L15.1456 22.5608C14.9095 22.7966 14.6137 22.964 14.29 23.0449C13.9663 23.1259 13.6267 23.1174 13.3074 23.0204C12.9881 22.9235 12.7011 22.7417 12.4771 22.4944C12.2533 22.2473 12.1006 21.9441 12.0355 21.6171L11.1783 17.3417L6.65869 12.822L4.34847 12.3589L2.38351 11.965C2.05664 11.8998 1.75272 11.747 1.50564 11.5232C1.25835 11.2992 1.07653 11.0122 0.979561 10.6929C0.882595 10.3736 0.874125 10.034 0.955057 9.7103C1.03599 9.38659 1.20328 9.09092 1.43909 8.85483ZM6.8186 10.8724L2.94619 10.096L6.32006 6.73268H10.9583L6.8186 10.8724ZM15.2219 5.21703C17.681 2.75787 20.0783 2.75376 21.1124 2.8876C21.2462 3.92172 21.2421 6.31895 18.783 8.77812L12.0728 15.4883L8.51172 11.9272L15.2219 5.21703ZM13.9042 21.0538L13.1279 17.1811L17.2676 13.0414V17.68L13.9042 21.0538Z"></path><path d="M9.31827 18.3446C9.45046 17.8529 9.17864 17.3369 8.68945 17.1724C8.56178 17.1294 8.43145 17.1145 8.30512 17.1243C8.10513 17.1398 7.91519 17.2172 7.76181 17.3434C7.62613 17.455 7.51905 17.6048 7.45893 17.7835C6.97634 19.2186 5.77062 19.9878 4.52406 20.4029C4.08525 20.549 3.6605 20.644 3.29471 20.7053C3.35607 20.3395 3.45098 19.9148 3.59711 19.476C4.01221 18.2294 4.78141 17.0237 6.21648 16.5411C6.39528 16.481 6.54504 16.3739 6.65665 16.2382C6.85126 16.0016 6.92988 15.678 6.84417 15.3647C6.83922 15.3466 6.83373 15.3286 6.82767 15.3106C6.74106 15.053 6.55701 14.8557 6.33037 14.7459C6.10949 14.6389 5.84816 14.615 5.59715 14.6994C5.47743 14.7397 5.36103 14.7831 5.24786 14.8294C3.22626 15.6569 2.2347 17.4173 1.75357 18.8621C1.49662 19.6337 1.36993 20.3554 1.30679 20.8818C1.27505 21.1464 1.25893 21.3654 1.25072 21.5213C1.24662 21.5993 1.24448 21.6618 1.24337 21.7066L1.243 21.7226L1.24235 21.7605L1.2422 21.7771L1.24217 21.7827L1.24217 21.7856C1.24217 22.3221 1.67703 22.7579 2.2137 22.7579L2.2155 22.7579L2.22337 22.7578L2.23956 22.7577C2.25293 22.7575 2.27096 22.7572 2.29338 22.7567C2.33821 22.7555 2.40073 22.7534 2.47876 22.7493C2.63466 22.7411 2.85361 22.725 3.11822 22.6932C3.64462 22.6301 4.36636 22.5034 5.13797 22.2464C6.58274 21.7653 8.3431 20.7738 9.17063 18.7522C9.21696 18.639 9.26037 18.5226 9.30064 18.4029C9.30716 18.3835 9.31304 18.364 9.31827 18.3446Z"></path></svg>To Do</p><div class="starlight-aside__content"><ul>
+<li>Derive the translational equations of motion using Euler-Lagrange method.</li>
+<li>Linearize the equations obtained.</li>
+<li>Construct the state space model for the above.</li>
+</ul></div></aside>
+<div class="sl-heading-wrapper level-h2"><h2 id="quadcopter-operation">Quadcopter Operation</h2><a class="sl-anchor-link" href="../../../learnings/control_system/control_for_quads/index.html#quadcopter-operation"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentcolor" d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 0 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 1 0-1.42-1.42Zm8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 0 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 1 0 1.42 1.42l3.88-3.89a4.49 4.49 0 0 0 0-6.33ZM8.83 15.17a1 1 0 0 0 1.1.22 1 1 0 0 0 .32-.22l4.92-4.92a1 1 0 0 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42Z"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Quadcopter Operation”</span></a></div>
+<div class="sl-heading-wrapper level-h3"><h3 id="overview">Overview</h3><a class="sl-anchor-link" href="../../../learnings/control_system/control_for_quads/index.html#overview"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentcolor" d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 0 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 1 0-1.42-1.42Zm8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 0 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 1 0 1.42 1.42l3.88-3.89a4.49 4.49 0 0 0 0-6.33ZM8.83 15.17a1 1 0 0 0 1.1.22 1 1 0 0 0 .32-.22l4.92-4.92a1 1 0 0 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42Z"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Overview”</span></a></div>
+<center><img src="../../../assets/media/overall.CyJW_Ljc_ZkQWeo.webp" alt="Quadcopter Control" style="width: 100%; height: 100%;background: #fff;" loading="lazy" decoding="async" width="1920" height="1080"></center>
+<p>This diagram illustrates a closed-loop position control system for autonomous drone navigation using external positioning feedback. The system operates by having a laptop-based control loop that compares desired setpoints with actual drone position and sends corrective commands wirelessly to maintain precise positioning.</p>
+<p>The control flow begins with a Setpoint (x,y,z) representing the desired drone position, which is compared against the actual Whycode Pose (x,y,z) to generate a position error. A PID/LQR Controller processes this error and outputs flight commands in the form of Roll, Pitch, Yaw &amp; Thrust values that are transmitted to the drone via an RC Transmitter. The Whycode positioning system provides real-time feedback by tracking the drone’s actual position coordinates, which are fed back to close the control loop.</p>
+<p>The physical setup shows a drone operating within a defined flight area monitored by the Whycode system, with a laptop running the control algorithm and wirelessly communicating position corrections to maintain the desired flight path. This architecture enables autonomous flight missions where the drone can be commanded to specific coordinates and will automatically adjust its attitude to reach and maintain those positions with high precision.</p>
+<center><img src="../../../assets/media/op_overview.Bdb6te_G_1FUQ3b.webp" alt="Quadcopter Control" style="width: 100%; height: 100%;background: #fff;" loading="lazy" decoding="async" width="1920" height="1080"></center>
+<p>This diagram illustrates a drone control system architecture that supports dual input pathways for commanding the quadcopter. The system can receive control signals either from a handheld RC transmitter for manual piloting operations, or from an RC transmitter connected to a laptop for automated flight control. For the competition, the automated control approach using the laptop-connected RC transmitter will be utilized, enabling programmatic command of the drone’s flight operations rather than requiring direct manual pilot input.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="attitude-controller">Attitude Controller</h3><a class="sl-anchor-link" href="../../../learnings/control_system/control_for_quads/index.html#attitude-controller"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentcolor" d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 0 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 1 0-1.42-1.42Zm8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 0 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 1 0 1.42 1.42l3.88-3.89a4.49 4.49 0 0 0 0-6.33ZM8.83 15.17a1 1 0 0 0 1.1.22 1 1 0 0 0 .32-.22l4.92-4.92a1 1 0 0 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42Z"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Attitude Controller”</span></a></div>
+<aside aria-label="Note" class="starlight-aside starlight-aside--note"><p class="starlight-aside__title" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" class="starlight-aside__icon"><path d="M12 11C11.7348 11 11.4804 11.1054 11.2929 11.2929C11.1054 11.4804 11 11.7348 11 12V16C11 16.2652 11.1054 16.5196 11.2929 16.7071C11.4804 16.8946 11.7348 17 12 17C12.2652 17 12.5196 16.8946 12.7071 16.7071C12.8946 16.5196 13 16.2652 13 16V12C13 11.7348 12.8946 11.4804 12.7071 11.2929C12.5196 11.1054 12.2652 11 12 11ZM12.38 7.08C12.1365 6.97998 11.8635 6.97998 11.62 7.08C11.4973 7.12759 11.3851 7.19896 11.29 7.29C11.2017 7.3872 11.1306 7.49882 11.08 7.62C11.024 7.73868 10.9966 7.86882 11 8C10.9992 8.13161 11.0245 8.26207 11.0742 8.38391C11.124 8.50574 11.1973 8.61656 11.29 8.71C11.3872 8.79833 11.4988 8.86936 11.62 8.92C11.7715 8.98224 11.936 9.00632 12.099 8.99011C12.2619 8.97391 12.4184 8.91792 12.5547 8.82707C12.691 8.73622 12.8029 8.61328 12.8805 8.46907C12.9582 8.32486 12.9992 8.16378 13 8C12.9963 7.73523 12.8927 7.48163 12.71 7.29C12.6149 7.19896 12.5028 7.12759 12.38 7.08ZM12 2C10.0222 2 8.08879 2.58649 6.4443 3.6853C4.79981 4.78412 3.51809 6.3459 2.76121 8.17317C2.00433 10.0004 1.8063 12.0111 2.19215 13.9509C2.578 15.8907 3.53041 17.6725 4.92894 19.0711C6.32746 20.4696 8.10929 21.422 10.0491 21.8079C11.9889 22.1937 13.9996 21.9957 15.8268 21.2388C17.6541 20.4819 19.2159 19.2002 20.3147 17.5557C21.4135 15.9112 22 13.9778 22 12C22 10.6868 21.7413 9.38642 21.2388 8.17317C20.7363 6.95991 19.9997 5.85752 19.0711 4.92893C18.1425 4.00035 17.0401 3.26375 15.8268 2.7612C14.6136 2.25866 13.3132 2 12 2ZM12 20C10.4178 20 8.87104 19.5308 7.55544 18.6518C6.23985 17.7727 5.21447 16.5233 4.60897 15.0615C4.00347 13.5997 3.84504 11.9911 4.15372 10.4393C4.4624 8.88743 5.22433 7.46197 6.34315 6.34315C7.46197 5.22433 8.88743 4.4624 10.4393 4.15372C11.9911 3.84504 13.5997 4.00346 15.0615 4.60896C16.5233 5.21447 17.7727 6.23984 18.6518 7.55544C19.5308 8.87103 20 10.4177 20 12C20 14.1217 19.1572 16.1566 17.6569 17.6569C16.1566 19.1571 14.1217 20 12 20Z"></path></svg>Note</p><div class="starlight-aside__content"><p>Just for reading!</p></div></aside>
+<center><img src="../../../assets/media/attitude.DQecqs5s_ZSALNt.webp" alt="Quadcopter Control" style="width: 100%; height: 100%;background: #fff;" loading="lazy" decoding="async" width="1920" height="1080"></center>
+<p>The diagram shows a cascaded attitude control system for a drone, built from two nested control loops: an outer loop that controls angle and an inner loop that controls rate. The outer loop takes a target angle command and uses a proportional controller with feedforward compensation to generate a target rate command, while the inner loop employs a full PID controller to convert the rate error into motor output commands. The system incorporates a specialized square root controller (shown in the graph) that provides nonlinear control characteristics, offering more aggressive response for small errors while maintaining stability for larger deviations. This dual-loop architecture allows the drone to achieve accurate attitude tracking while providing fast disturbance rejection and stable flight characteristics.</p> </div> <footer class="sl-flex astro-ti6bbh5w"> <div class="meta sl-flex astro-ti6bbh5w">   </div> <div class="pagination-links print:hidden astro-emhxmbwg" dir="ltr"> <a href="../../../learnings/control_system/lqr_drones/index.html" rel="prev" class="astro-emhxmbwg"> <svg aria-hidden="true" class="astro-emhxmbwg astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"></path></svg> <span class="astro-emhxmbwg"> Previous <br class="astro-emhxmbwg"> <span class="link-title astro-emhxmbwg">LQR Controller</span> </span> </a> <a href="../../../learnings/image_processing/image_processing/index.html" rel="next" class="astro-emhxmbwg"> <svg aria-hidden="true" class="astro-emhxmbwg astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"></path></svg> <span class="astro-emhxmbwg"> Next <br class="astro-emhxmbwg"> <span class="link-title astro-emhxmbwg">Intro to Image Processing</span> </span> </a> </div>  </footer> </div> </div>  </main> </div> </div> </div> </div> <button id="sidebar-toggle" type="button" aria-controls="starlight__sidebar" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"></button><div id="GOOGLE_INPUT_CHEXT_FLAG" style="display: none;" input=""></div></body></html>

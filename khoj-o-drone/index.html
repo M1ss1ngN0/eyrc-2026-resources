@@ -1,0 +1,947 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark" data-has-hero="" class="astro-df467wkw"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Khoj-o-Drone (KD) | Khoj-o-Drone</title><link rel="shortcut icon" href="./favicon.svg" type="image/svg+xml"><meta name="pacbot-root" content="./"><meta property="og:title" content="Khoj-o-Drone (KD)"><meta property="og:type" content="article"><meta property="og:locale" content="en"><meta property="og:site_name" content="Khoj-o-Drone"><meta name="twitter:card" content="summary_large_image"> <script>
+  /* ── Theme bootstrap ──
+     Runs before first paint so the page never flashes the wrong palette.
+     Only the two designed themes exist ('dark' = cream/Mars, 'light' =
+     Android docs); anything else stored is coerced to 'dark', which is the
+     site default when the visitor has no stored preference. */
+  (function () {
+    var stored = null;
+    try { stored = localStorage.getItem('starlight-theme'); } catch (_) {}
+    var theme = stored === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('starlight-theme', theme); } catch (_) {}
+  })();
+</script> <!-- The animated dot-field canvas that used to live here was a flourish of
+     the old cream theme. The Android docs design is flat, so the homepage is
+     now a plain surface in both appearances. --> <script>
+  (function () {
+    function init() {
+      if (document.getElementById('scroll-to-top')) return;
+
+      var btn = document.createElement('button');
+      btn.id = 'scroll-to-top';
+      btn.setAttribute('aria-label', 'Scroll to top');
+      btn.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>';
+      document.body.appendChild(btn);
+
+      window.addEventListener('scroll', function () {
+        if (window.scrollY > 300) {
+          btn.classList.add('visible');
+        } else {
+          btn.classList.remove('visible');
+        }
+      }, { passive: true });
+
+      btn.addEventListener('click', function () {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  })();
+</script> <script>
+  /* ── Floating mini-player for YouTube embeds ─────────────────────────────
+     The .video-embed slot, .video-mini-wrap and .video-mini-stage are emitted
+     at build time by remarkYouTubeEmbeds, so this script never re-parents an
+     <iframe> on the page it belongs to — doing that reloads the video.
+
+     Carrying a video ACROSS pages is different. There is no client router
+     here, so every link is a full document load and a cross-origin iframe
+     cannot survive that. Instead the docked video's id and timestamp are kept
+     in sessionStorage and the player is rebuilt on the next page at the same
+     position. That costs a short re-buffer, which is a browser constraint
+     rather than a choice.
+
+     Only one video is ever docked. Docking a second one returns the first to
+     its slot and pauses it. */
+  (function () {
+    var KEY = 'kc-miniplayer';
+    var DOCK_RATIO = 0.4;
+    var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    /* ── YouTube IFrame API ────────────────────────────────────────────────
+       Needed for two things the DOM cannot tell us: whether a video has
+       actually started, and where it is up to. Loaded lazily and never
+       awaited hard — if it fails, the mini-player still docks, it just
+       cannot gate on load state or resume across pages — the manual pop-out
+       button stays available in that case. */
+    var ytPromise = null;
+    function loadYT() {
+      if (ytPromise) return ytPromise;
+      ytPromise = new Promise(function (resolve) {
+        if (window.YT && window.YT.Player) return resolve(window.YT);
+        var settled = false;
+        function finish(v) { if (!settled) { settled = true; resolve(v); } }
+        var prev = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = function () {
+          if (typeof prev === 'function') prev();
+          finish(window.YT);
+        };
+        var s = document.createElement('script');
+        s.src = 'https://www.youtube.com/iframe_api';
+        s.async = true;
+        s.onerror = function () { finish(null); };
+        document.head.appendChild(s);
+        setTimeout(function () { finish(window.YT || null); }, 8000);
+      });
+      return ytPromise;
+    }
+
+    function icon(path) {
+      return '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
+             '<path d="' + path + '" stroke="currentColor" stroke-width="2.2" ' +
+             'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>';
+    }
+    var ICON_BACK  = 'M9 5l-7 7 7 7M2 12h14a6 6 0 006-6';
+    var ICON_CLOSE = 'M18 6L6 18M6 6l12 12';
+    var ICON_POP   = 'M4 14v5a1 1 0 001 1h5M20 10V5a1 1 0 00-1-1h-5M14 10l6-6M4 20l6-6';
+
+    /* ── Saved session ─────────────────────────────────────────────────── */
+    function readSession() {
+      try {
+        var raw = sessionStorage.getItem(KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) { return null; }
+    }
+    function writeSession(data) {
+      try { sessionStorage.setItem(KEY, JSON.stringify(data)); } catch (_) {}
+    }
+    function clearSession() {
+      try { sessionStorage.removeItem(KEY); } catch (_) {}
+    }
+
+    /* ── Dock manager: at most one floating player ─────────────────────── */
+    var dockOwner = null;
+
+    /* Publish the docked player's real height so #scroll-to-top can sit clear
+       of it. Measured rather than computed: the CSS estimate cannot know the
+       header's rendered height or the wrapper's borders, and being ~30px out
+       is enough to put the arrow on top of the player on a phone. */
+    var measured = null;
+    function reportHeight(el) {
+      measured = el;
+      var h = el ? el.offsetHeight : 0;
+      if (h) document.documentElement.style.setProperty('--kc-mini-actual-h', h + 'px');
+    }
+    function clearHeight() {
+      measured = null;
+      document.documentElement.style.removeProperty('--kc-mini-actual-h');
+    }
+    window.addEventListener('resize', function () {
+      if (measured && measured.isConnected) reportHeight(measured);
+    });
+
+    function claimDock(owner) {
+      if (dockOwner && dockOwner !== owner) dockOwner.evict();
+      dockOwner = owner;
+      document.documentElement.classList.add('has-miniplayer');
+    }
+    function releaseDock(owner) {
+      if (dockOwner !== owner) return;
+      dockOwner = null;
+      clearHeight();
+      document.documentElement.classList.remove('has-miniplayer');
+    }
+
+    /* Animate a wrapper from where it was to where it now is. */
+    function flip(wrap, first) {
+      if (reduceMotion || !first) return;
+      var last = wrap.getBoundingClientRect();
+      if (!first.width || !last.width) return;
+
+      wrap.classList.add('is-animating');
+      wrap.style.transition = 'none';
+      wrap.style.transform =
+        'translate(' + (first.left - last.left) + 'px, ' + (first.top - last.top) + 'px) ' +
+        'scale(' + (first.width / last.width) + ', ' + (first.height / last.height) + ')';
+
+      requestAnimationFrame(function () {
+        wrap.style.transition = 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)';
+        wrap.style.transform = 'translate(0, 0) scale(1, 1)';
+      });
+
+      function done(e) {
+        if (e && e.propertyName !== 'transform') return;
+        wrap.removeEventListener('transitionend', done);
+        wrap.classList.remove('is-animating');
+        wrap.style.transition = '';
+        wrap.style.transform = '';
+      }
+      wrap.addEventListener('transitionend', done);
+      setTimeout(done, 420); /* transitionend is skipped if re-toggled mid-flight */
+    }
+
+    /* Build the header strip shown only while docked. Controls live above the
+       video rather than over it, so they never collide with YouTube's own
+       hover controls — which is what made the old overlay close button awkward
+       to hit. */
+    function buildHead(title, onBack, onClose, backLabel) {
+      var head = document.createElement('div');
+      /* .not-content opts this subtree out of Starlight's markdown spacing rules,
+         which would otherwise put a 1rem top margin on the second button. */
+      head.className = 'video-mini-head not-content';
+
+      var dot = document.createElement('span');
+      dot.className = 'video-mini-dot';
+      head.appendChild(dot);
+
+      var label = document.createElement('span');
+      label.className = 'video-mini-title';
+      label.textContent = title || 'Now playing';
+      label.title = title || '';
+      head.appendChild(label);
+
+      var back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'video-mini-btn video-mini-back';
+      back.setAttribute('aria-label', backLabel);
+      back.title = backLabel;
+      back.innerHTML = icon(ICON_BACK);
+      back.addEventListener('click', onBack);
+      head.appendChild(back);
+
+      var close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'video-mini-btn video-mini-close';
+      close.setAttribute('aria-label', 'Close mini-player');
+      close.title = 'Close mini-player';
+      close.innerHTML = icon(ICON_CLOSE);
+      close.addEventListener('click', onClose);
+      head.appendChild(close);
+
+      return head;
+    }
+
+    /* ── Drag + resize for the floating player ───────────────────────────
+       Pointer Events cover mouse, touch and pen with one code path. Position
+       is expressed as left/top (--kc-mini-x/--kc-mini-y) rather than the
+       default right/bottom dock, so .is-positioned is added the first time
+       the reader actually moves it — until then it stays glued to the corner
+       exactly as before. Resizing only ever changes width; height follows
+       from the 16:9 stage automatically. */
+    function makeMovable(wrap, head, handle) {
+      var minW = 200;
+      function maxW() { return Math.min(720, window.innerWidth * 0.92); }
+
+      function rect() { return wrap.getBoundingClientRect(); }
+
+      function setPos(left, top) {
+        var r = rect();
+        var maxLeft = window.innerWidth - r.width - 4;
+        var maxTop = window.innerHeight - r.height - 4;
+        left = Math.min(Math.max(left, 4), Math.max(4, maxLeft));
+        top = Math.min(Math.max(top, 4), Math.max(4, maxTop));
+        wrap.style.setProperty('--kc-mini-x', left + 'px');
+        wrap.style.setProperty('--kc-mini-y', top + 'px');
+        wrap.classList.add('is-positioned');
+      }
+
+      function setWidth(w) {
+        w = Math.min(Math.max(w, minW), maxW());
+        wrap.style.setProperty('--kc-mini-user-width', w + 'px');
+      }
+
+      /* ── Drag (header) ──────────────────────────────────────────────── */
+      var dragId = null, dragDX = 0, dragDY = 0;
+
+      head.addEventListener('pointerdown', function (e) {
+        if (e.target.closest('.video-mini-btn')) return; // let back/close work
+        if (dragId !== null) return;
+        dragId = e.pointerId;
+        var r = rect();
+        dragDX = e.clientX - r.left;
+        dragDY = e.clientY - r.top;
+        head.setPointerCapture(dragId);
+        e.preventDefault();
+      });
+      head.addEventListener('pointermove', function (e) {
+        if (e.pointerId !== dragId) return;
+        setPos(e.clientX - dragDX, e.clientY - dragDY);
+      });
+      function endDrag(e) {
+        if (e.pointerId !== dragId) return;
+        try { head.releasePointerCapture(dragId); } catch (_) {}
+        dragId = null;
+      }
+      head.addEventListener('pointerup', endDrag);
+      head.addEventListener('pointercancel', endDrag);
+
+      if (!handle) return;
+
+      /* ── Resize: single-pointer corner drag ──────────────────────────── */
+      var resizeId = null, startW = 0, startX = 0;
+
+      handle.addEventListener('pointerdown', function (e) {
+        if (pinchActive) return;
+        if (resizeId !== null) return;
+        resizeId = e.pointerId;
+        startW = rect().width;
+        startX = e.clientX;
+        wrap.classList.add('is-resizing');
+        handle.setPointerCapture(resizeId);
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      handle.addEventListener('pointermove', function (e) {
+        if (e.pointerId !== resizeId) return;
+        setWidth(startW + (e.clientX - startX));
+      });
+      function endResize(e) {
+        if (e.pointerId !== resizeId) return;
+        try { handle.releasePointerCapture(resizeId); } catch (_) {}
+        resizeId = null;
+        wrap.classList.remove('is-resizing');
+      }
+      handle.addEventListener('pointerup', endResize);
+      handle.addEventListener('pointercancel', endResize);
+
+      /* ── Resize: two-finger pinch anywhere on the player ─────────────── */
+      var pinchActive = false, pinchStartDist = 0, pinchStartW = 0;
+      var touches = {};
+
+      function touchDist() {
+        var pts = Object.keys(touches).map(function (k) { return touches[k]; });
+        if (pts.length < 2) return 0;
+        var dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
+        return Math.sqrt(dx * dx + dy * dy);
+      }
+
+      wrap.addEventListener('pointerdown', function (e) {
+        if (e.pointerType !== 'touch') return;
+        touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+        if (Object.keys(touches).length === 2) {
+          pinchActive = true;
+          pinchStartDist = touchDist();
+          pinchStartW = rect().width;
+          wrap.classList.add('is-resizing');
+          /* Cancel any in-flight single-pointer drag/resize so the two
+             gestures never fight over the same frame. Release capture too —
+             otherwise that pointer keeps delivering move/up events to
+             head/handle even though dragId/resizeId no longer match it. */
+          if (dragId !== null) { try { head.releasePointerCapture(dragId); } catch (_) {} dragId = null; }
+          if (resizeId !== null) { try { handle.releasePointerCapture(resizeId); } catch (_) {} resizeId = null; }
+        }
+      });
+      wrap.addEventListener('pointermove', function (e) {
+        if (e.pointerType !== 'touch' || !touches[e.pointerId]) return;
+        touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+        if (pinchActive) {
+          var dist = touchDist();
+          if (pinchStartDist > 0) setWidth(pinchStartW * (dist / pinchStartDist));
+        }
+      });
+      function endTouch(e) {
+        if (e.pointerType !== 'touch') return;
+        delete touches[e.pointerId];
+        if (Object.keys(touches).length < 2 && pinchActive) {
+          pinchActive = false;
+          wrap.classList.remove('is-resizing');
+        }
+      }
+      wrap.addEventListener('pointerup', endTouch);
+      wrap.addEventListener('pointercancel', endTouch);
+    }
+
+    function buildResizeHandle() {
+      var handle = document.createElement('div');
+      handle.className = 'video-mini-resize not-content';
+      handle.setAttribute('aria-hidden', 'true');
+      return handle;
+    }
+
+    /* ── A video that lives in the article ─────────────────────────────── */
+    function setupEmbed(slot) {
+      if (slot.dataset.miniplayerInit) return;
+      slot.dataset.miniplayerInit = '1';
+
+      var wrap = slot.querySelector('.video-mini-wrap');
+      var frame = slot.querySelector('iframe');
+      if (!wrap || !frame) return;
+
+      var videoId = wrap.dataset.videoId || '';
+      var title = wrap.dataset.videoTitle || 'Now playing';
+
+      var floating = false;
+      var dismissed = false;
+      /* Cleared when popped out by hand while still on screen, so the observer
+         does not immediately undock. Re-arms once the article has genuinely
+         scrolled past the video. */
+      var armed = true;
+      /* The reader has reached the video at least once — stops it docking on
+         load, since these embeds start far below the fold. */
+      var seen = false;
+      /* Playback has actually begun. Nothing docks or is carried to another
+         page before this is true: a mini-player showing a still thumbnail is
+         just clutter. */
+      var started = false;
+      /* The IFrame API could not be loaded; manual pop-out still works. */
+      var apiDown = false;
+      var player = null;
+      var saveTimer = null;
+
+      var head = buildHead(title, function () {
+        armed = true;
+        undock();
+        slot.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
+      }, function () {
+        /* Guarded: with several videos on a page every embed owns a (hidden)
+           close button, and an un-docked one must not clear the session
+           belonging to whichever video is actually docked. undock() does the
+           clearing, and only runs when this embed is the docked one. */
+        if (!floating) return;
+        dismissed = true;
+        armed = true;
+        undock();
+      }, 'Back to the video in the article');
+      wrap.insertBefore(head, wrap.firstChild);
+
+      var resizeHandle = buildResizeHandle();
+      wrap.appendChild(resizeHandle);
+      makeMovable(wrap, head, resizeHandle);
+
+      /* Tool row under the player. Every embed in these docs sits near the end
+         of its article, so there is rarely enough content below one to scroll
+         it out of view — auto-docking alone would seldom fire. */
+      var tools = document.createElement('div');
+      tools.className = 'video-embed-tools not-content';
+
+      var popBtn = document.createElement('button');
+      popBtn.type = 'button';
+      popBtn.className = 'video-embed-tool video-embed-pop';
+      popBtn.disabled = true;
+      popBtn.title = 'Start the video first, then it can follow you around';
+      popBtn.innerHTML = icon(ICON_POP) + '<span>Pop out</span>';
+      popBtn.addEventListener('click', function () {
+        if (!started && !apiDown) return;
+        armed = false;
+        dismissed = false;
+        dock();
+      });
+      tools.appendChild(popBtn);
+
+      if (wrap.dataset.watchUrl) {
+        var link = document.createElement('a');
+        link.className = 'video-embed-tool';
+        link.href = wrap.dataset.watchUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.innerHTML = '<span>Open on YouTube ↗</span>';
+        tools.appendChild(link);
+      }
+      slot.parentNode.insertBefore(tools, slot.nextSibling);
+
+      function currentTime() {
+        try { return player && player.getCurrentTime ? player.getCurrentTime() : 0; }
+        catch (_) { return 0; }
+      }
+
+      function persist() {
+        if (!floating || !started) return;
+        writeSession({
+          videoId: videoId,
+          title: title,
+          time: Math.max(0, Math.floor(currentTime())),
+          sourceUrl: location.pathname + location.search,
+          watchUrl: wrap.dataset.watchUrl || '',
+        });
+      }
+
+      function dock() {
+        if (floating || dismissed || !(started || apiDown)) return;
+        claimDock(controller);
+        var first = wrap.getBoundingClientRect();
+        floating = true;
+        wrap.classList.add('is-floating');
+        slot.classList.add('is-popped');
+        reportHeight(wrap);
+        flip(wrap, first);
+        persist();
+        saveTimer = setInterval(persist, 1000);
+      }
+
+      function undock() {
+        if (!floating) return;
+        var first = wrap.getBoundingClientRect();
+        floating = false;
+        wrap.classList.remove('is-floating', 'is-positioned');
+        wrap.style.removeProperty('--kc-mini-x');
+        wrap.style.removeProperty('--kc-mini-y');
+        wrap.style.removeProperty('--kc-mini-user-width');
+        slot.classList.remove('is-popped');
+        clearInterval(saveTimer);
+        saveTimer = null;
+        releaseDock(controller);
+        clearSession();
+        flip(wrap, first);
+      }
+
+      var controller = {
+        videoId: videoId,
+        /* Another video took the dock. Step aside and stop making noise. */
+        evict: function () {
+          try { if (player && player.pauseVideo) player.pauseVideo(); } catch (_) {}
+          dismissed = true;
+          undock();
+        },
+        /* Restore a session that belongs to this very embed: seek its inline
+           player to where the mini-player left off instead of floating a
+           duplicate of a video that is already on screen. */
+        resume: function (time) {
+          pendingResume = function () {
+            try {
+              player.seekTo(time, true);
+              player.playVideo();
+            } catch (_) {}
+          };
+          if (ready) flushResume();
+        },
+      };
+      var pendingResume = null;
+      var ready = false;
+
+      function flushResume() {
+        if (!pendingResume) return;
+        var fn = pendingResume;
+        pendingResume = null;
+        fn();
+      }
+
+      /* Attach the API to the existing iframe — no new element, no reload. */
+      loadYT().then(function (YT) {
+        if (!YT || !YT.Player) {
+          /* API unavailable (blocked script, offline). Keep the manual pop-out
+             usable, but leave `started` false so nothing auto-docks or gets
+             carried to another page — without the API we cannot tell whether
+             the video ever loaded, and docking a cold thumbnail is clutter. */
+          apiDown = true;
+          popBtn.disabled = false;
+          popBtn.title = 'Pop out into a mini-player';
+          return;
+        }
+        player = new YT.Player(frame, {
+          events: {
+            onReady: function () {
+              ready = true;
+              flushResume();
+            },
+            onStateChange: function (e) {
+              /* -1 unstarted, 5 cued — anything else means it has loaded. */
+              if (e.data !== -1 && e.data !== 5 && !started) {
+                started = true;
+                popBtn.disabled = false;
+                popBtn.title = 'Pop out into a mini-player';
+              }
+              if (e.data === 0 && floating) undock(); /* ended */
+            },
+          },
+        });
+      });
+
+      window.addEventListener('pagehide', persist);
+
+      new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          /* Measure against whichever is smaller, the video or the viewport:
+             intersectionRatio alone can never reach DOCK_RATIO on a screen
+             shorter than the player, which would strand it docked. */
+          var vh = entry.rootBounds ? entry.rootBounds.height : window.innerHeight;
+          var denom = Math.min(entry.boundingClientRect.height, vh) || 1;
+          var visible = entry.intersectionRect.height / denom;
+
+          if (visible >= DOCK_RATIO) seen = true;
+
+          /* Dock whenever the video leaves the reading area in *either*
+             direction. These embeds sit at the end of their article, so
+             scrolling back up into the text above is a common reason to want
+             to keep watching. */
+          var away = seen && visible < DOCK_RATIO;
+
+          if (!armed) {
+            if (away) armed = true;
+            return;
+          }
+
+          if (away) {
+            /* Auto-dock only for a video that actually started. The manual
+               pop-out button is the escape hatch when the API is down. */
+            if (started) dock();
+          } else {
+            if (visible >= DOCK_RATIO) dismissed = false;
+            undock();
+          }
+        });
+      }, { threshold: [0, 0.2, 0.4, 0.6, 0.8, 1] }).observe(slot);
+
+      return controller;
+    }
+
+    /* ── A video carried over from a previous page ─────────────────────── */
+    function buildDetached(session) {
+      var wrap = document.createElement('div');
+      wrap.className = 'video-mini-wrap is-floating is-detached';
+
+      var stage = document.createElement('div');
+      stage.className = 'video-mini-stage';
+
+      var frame = document.createElement('iframe');
+      frame.src = 'https://www.youtube.com/embed/' + encodeURIComponent(session.videoId) +
+                  '?rel=0&enablejsapi=1&autoplay=1&start=' + (session.time || 0);
+      frame.title = session.title || 'YouTube video';
+      frame.setAttribute('frameborder', '0');
+      frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      frame.setAttribute('allow',
+        'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen');
+      stage.appendChild(frame);
+
+      var owner = {
+        videoId: session.videoId,
+        evict: function () { teardown(); },
+      };
+
+      var dead = false;
+      function teardown() {
+        if (dead) return;
+        dead = true;
+        clearInterval(timer);
+        window.removeEventListener('pagehide', persist);
+        releaseDock(owner);
+        wrap.remove();
+      }
+
+      var head = buildHead(
+        session.title,
+        function () {
+          /* No slot on this page — go back to the article it came from. */
+          if (session.sourceUrl) location.href = session.sourceUrl;
+        },
+        function () { clearSession(); teardown(); },
+        'Back to the article this video is from'
+      );
+      wrap.appendChild(head);
+      wrap.appendChild(stage);
+      var resizeHandle = buildResizeHandle();
+      wrap.appendChild(resizeHandle);
+      document.body.appendChild(wrap);
+      claimDock(owner);
+      reportHeight(wrap);
+      makeMovable(wrap, head, resizeHandle);
+
+      var player = null;
+      loadYT().then(function (YT) {
+        if (YT && YT.Player) {
+          player = new YT.Player(frame, {
+            events: {
+              onStateChange: function (e) { if (e.data === 0) { clearSession(); teardown(); } },
+            },
+          });
+        }
+      });
+
+      /* Keep the stored timestamp fresh so the next hop resumes correctly.
+         Guarded by `dead`: after the reader closes this player the listener
+         must not write the session back and resurrect it on the next page. */
+      function persist() {
+        if (dead) return;
+        var t = session.time || 0;
+        try { if (player && player.getCurrentTime) t = Math.floor(player.getCurrentTime()); } catch (_) {}
+        session.time = t;
+        writeSession(session);
+      }
+      var timer = setInterval(persist, 1000);
+      window.addEventListener('pagehide', persist);
+    }
+
+    /* ── Boot ──────────────────────────────────────────────────────────── */
+    function init() {
+      var controllers = [];
+      document.querySelectorAll('.video-embed').forEach(function (slot) {
+        var c = setupEmbed(slot);
+        if (c) controllers.push(c);
+      });
+
+      var session = readSession();
+      if (!session || !session.videoId) return;
+
+      /* If the carried video also lives on this page, hand it back to its own
+         embed rather than floating a duplicate of it next to itself. */
+      var home = controllers.filter(function (c) { return c.videoId === session.videoId; })[0];
+      if (home) {
+        clearSession();
+        home.resume(session.time || 0);
+      } else if (!document.querySelector('.video-mini-wrap.is-detached')) {
+        buildDetached(session);
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script> <script>
+  /* ── Collapsible sidebar toggle ── */
+  (function () {
+    var STORAGE_KEY = 'starlight-sidebar-collapsed';
+    var root = document.documentElement;
+
+    /* Restore state on <html> before first paint: the layout starts collapsed
+       instead of snapping (or animating) into it once scripts run. */
+    try {
+      if (localStorage.getItem(STORAGE_KEY) === '1') root.classList.add('sidebar-collapsed');
+    } catch (_) {}
+
+    function init() {
+      if (document.getElementById('sidebar-toggle')) return;
+      if (!document.querySelector('.sidebar-pane')) return;
+
+      /* Toggle button */
+      var btn = document.createElement('button');
+      btn.id = 'sidebar-toggle';
+      btn.type = 'button';
+      btn.setAttribute('aria-controls', 'starlight__sidebar');
+      document.body.appendChild(btn);
+
+      function sync() {
+        var collapsed = root.classList.contains('sidebar-collapsed');
+        var label = collapsed ? 'Show sidebar' : 'Hide sidebar';
+        btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        btn.setAttribute('aria-label', label);
+        btn.setAttribute('title', label);
+      }
+
+      btn.addEventListener('click', function () {
+        var collapsed = root.classList.toggle('sidebar-collapsed');
+        try { localStorage.setItem(STORAGE_KEY, collapsed ? '1' : '0'); } catch (_) {}
+        sync();
+      });
+
+      sync();
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script> <script>
+  /* ── Fix TOC last-item highlight at bottom of page ── */
+  (function () {
+    function init() {
+      /* Mark the last link in each TOC once */
+      ['starlight-toc', 'mobile-starlight-toc'].forEach(function (sel) {
+        var toc = document.querySelector(sel);
+        if (!toc) return;
+        var links = toc.querySelectorAll('a');
+        if (links.length) links[links.length - 1].classList.add('toc-last-link');
+      });
+
+      /* Toggle class on <html> — CSS handles the rest, no aria-current conflict */
+      window.addEventListener('scroll', function () {
+        var atBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 10;
+        document.documentElement.classList.toggle('toc-at-bottom', atBottom);
+      }, { passive: true });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script> <script>
+  /* ── Scroll the active sidebar item into view on page load ── */
+  (function () {
+    function scrollActiveIntoView() {
+      var sidebar = document.querySelector('#starlight__sidebar');
+      if (!sidebar) return;
+      var active = sidebar.querySelector('a[aria-current="page"]');
+      if (!active) return;
+
+      var sidebarRect = sidebar.getBoundingClientRect();
+      var activeRect = active.getBoundingClientRect();
+      var offset = activeRect.top - sidebarRect.top - (sidebarRect.height / 2) + (activeRect.height / 2);
+      sidebar.scrollTop += offset;
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', scrollActiveIntoView);
+    } else {
+      scrollActiveIntoView();
+    }
+  })();
+</script> <script>
+  /* ── Follow the active "On this page" link as the reader scrolls ──
+     .right-sidebar is its own scroll container (position: fixed, height:
+     100vh, overflow-y: auto — see TwoColumnContent.astro), so it already
+     scrolls on hover/focus like any normal panel. What it doesn't do on its
+     own is keep pace with <starlight-toc>'s aria-current, which starlight-toc
+     moves to a new link via IntersectionObserver every time a new heading
+     scrolls into the reading area. On a long page (many headings) that
+     active link drifts out of the panel's visible range, so the reader can
+     be deep in "section 40" while the TOC is still showing "section 1".
+     Watching aria-current with a MutationObserver and nudging the panel's
+     own scrollTop (never the page's) keeps the highlighted entry in view. */
+  (function () {
+    function centerWithin(container, el, smooth) {
+      var containerRect = container.getBoundingClientRect();
+      var elRect = el.getBoundingClientRect();
+      var delta = elRect.top - containerRect.top - (containerRect.height / 2) + (elRect.height / 2);
+      if (smooth) {
+        container.scrollTo({ top: container.scrollTop + delta, behavior: 'smooth' });
+      } else {
+        container.scrollTop += delta;
+      }
+    }
+
+    function init() {
+      var toc = document.querySelector('starlight-toc');
+      var container = toc && toc.closest('.right-sidebar');
+      if (!toc || !container) return;
+
+      var lastActive = null;
+      function sync(smooth) {
+        var active = toc.querySelector('a[aria-current="true"]');
+        if (!active || active === lastActive) return;
+        lastActive = active;
+        centerWithin(container, active, smooth);
+      }
+
+      /* Snap to the initial heading without animating in on load. */
+      sync(false);
+
+      var observer = new MutationObserver(function () { sync(true); });
+      observer.observe(toc, { subtree: true, attributes: true, attributeFilter: ['aria-current'] });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script><script>
+	window.StarlightThemeProvider = (() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+		return {
+			updatePickers(theme = storedTheme || 'auto') {
+				document.querySelectorAll('starlight-theme-select').forEach((picker) => {
+					const select = picker.querySelector('select');
+					if (select) select.value = theme;
+					/** @type {HTMLTemplateElement | null} */
+					const tmpl = document.querySelector(`#theme-icons`);
+					const newIcon = tmpl && tmpl.content.querySelector('.' + theme);
+					if (newIcon) {
+						const oldIcon = picker.querySelector('svg.label-icon');
+						if (oldIcon) {
+							oldIcon.replaceChildren(...newIcon.cloneNode(true).childNodes);
+						}
+					}
+				});
+			},
+		};
+	})();
+</script><template id="theme-icons"></template><link rel="stylesheet" href="./assets/css/print.css" media="print"><link rel="stylesheet" href="./assets/css/common.css"><link rel="stylesheet" href="./assets/css/code.css"><link rel="stylesheet" href="./assets/css/index.css"><link rel="stylesheet" href="./assets/css/search-custom.css"><script defer src="./assets/js/search-index.js"></script><script defer src="./assets/js/pacbot-runtime.js"></script></head> <body class="astro-df467wkw"> <a href="./index.html#_top" class="astro-zzqlvgbl">Skip to content</a> <div class="page sl-flex astro-2ddd5d4e"> <header class="header astro-2ddd5d4e"><div class="header astro-ju2knpxt"> <div class="title-wrapper sl-flex astro-ju2knpxt"> <a href="./index.html" class="site-title sl-flex astro-27dzvwc2">   <svg class="ey-mark astro-27dzvwc2" aria-hidden="true" viewBox="0 0 403.2 440.51"> <path fill="var(--ey-mark-bg)" d="M402.69 292.76c0.87,-34.21 0.45,-69.84 0,-104.91l0 -124.43c0,-10.38 -2.74,-20.18 -7.54,-28.71 -16.94,-44.96 -75.22,-33.38 -275.91,-33.35 -142.9,0.02 -117.49,-0.19 -117.49,290.07 0,174.46 -13.7,147.45 254.88,147.45 47.34,0 125.52,13.88 141.46,-39.32 2.96,-6.99 4.6,-14.66 4.6,-22.7l0 -84.1z" class="astro-27dzvwc2"></path> <path fill="var(--ey-mark-fg)" d="M329.89 188.04l0 -39.99c0.15,-18.61 -2.67,-34.3 -8.29,-46.97 -5.53,-12.41 -14.35,-21.99 -26.21,-28.42 -11.85,-6.48 -27.12,-9.8 -46,-9.8l-94.97 0c-18.21,0 -33.63,2.95 -46.49,8.48 -12.81,5.87 -22.57,14.77 -29.4,26.66 -6.91,11.94 -10.27,27.27 -10.27,46.3l0 150.33c-0.16,9.51 0.5,18.3 1.68,26.24 1.38,8.06 3.9,15.34 7.72,22.43 3.94,6.96 9.56,13.67 17.01,19.87 6.52,5.51 13.14,9.45 19.87,11.93 6.76,2.67 13.86,4.19 21.16,5.04 7.45,0.72 15.36,0.96 23.62,0.9l243.76 0 0 -54.64 -233.57 0c-4.39,0.16 -8.48,0 -12.03,0 -3.51,-0.38 -7.05,-0.86 -10.51,-2.14 -3.31,-0.97 -6.53,-2.9 -10.22,-5.39 -4.12,-3.34 -7.15,-6.78 -9.23,-10.35 -2.04,-3.58 -3.12,-7.52 -3.67,-11.76 -0.63,-4.13 -1.02,-8.91 -0.87,-14.24l0 -9.34 206.91 -85.14zm-55.25 -30.48l0 0 -152.23 62.97 0 -62.97c0,-10.3 2.19,-18.47 6.74,-24.36 4.29,-6.06 10.21,-10.11 17.75,-12.67 7.37,-2.35 15.81,-3.75 25.13,-3.51l59.82 0c7.93,-0.24 15.23,0.98 21.67,3.16 6.37,2.3 11.48,5.99 15.36,11.27 3.72,5.14 5.59,12.12 5.76,21.02l0 5.09z" class="astro-27dzvwc2"></path> </svg> <span class="astro-27dzvwc2" translate="no"> Khoj-o-Drone </span> </a> </div> <div class="sl-flex print:hidden astro-ju2knpxt"> <site-search class="astro-ju2knpxt astro-j62ixfrn" data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}"> <button data-open-modal="" aria-label="Search" aria-keyshortcuts="Control+K" class="astro-j62ixfrn"> <svg aria-hidden="true" class="astro-j62ixfrn astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"></path></svg> <span class="sl-hidden md:sl-block astro-j62ixfrn" aria-hidden="true">Search</span> <kbd class="sl-hidden md:sl-flex astro-j62ixfrn" style=""> <kbd class="astro-j62ixfrn">Ctrl</kbd><kbd class="astro-j62ixfrn">K</kbd> </kbd> </button> <dialog style="padding:0" aria-label="Search" class="astro-j62ixfrn"> <div class="dialog-frame sl-flex astro-j62ixfrn">  <button data-close-modal="" class="sl-flex md:sl-hidden astro-j62ixfrn"> Cancel </button> <div class="search-container astro-j62ixfrn"> <div id="starlight__search" class="astro-j62ixfrn"><div class="pagefind-ui svelte-e9gkc3 pagefind-ui--reset"><form class="pagefind-ui__form svelte-e9gkc3" role="search" aria-label="Search this site" action="javascript:void(0);"><input class="pagefind-ui__search-input svelte-e9gkc3" type="text" placeholder="Search Khoj-o-Drone docs, ROS 2, PID, MuJoCo..." title="Search" autocapitalize="none" enterkeyhint="search"><button type="button" class="pagefind-ui__search-clear svelte-e9gkc3 pagefind-ui__suppressed">Clear</button><div class="pagefind-ui__drawer svelte-e9gkc3 pagefind-ui__hidden"></div></form></div></div></div></div></dialog> </site-search>  <script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script>   </div> <div class="sl-hidden md:sl-flex print:hidden right-group astro-ju2knpxt"> <div class="sl-flex social-icons astro-ju2knpxt"> <a href="https://github.com/eYantra-Robotics-Competition/eYRC_26-27_Khojo-Drone.git" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link astro-nokf36l6"><svg aria-hidden="true" class="eyantra-social-icon astro-nokf36l6 astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"></path></svg><span class="eyantra-social-label astro-nokf36l6">GitHub</span></a><a href="https://discuss.e-yantra.org/" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link astro-nokf36l6"> <svg class="eyantra-social-icon astro-nokf36l6" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" class="astro-nokf36l6"></path> <path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1" class="astro-nokf36l6"></path> </svg> <span class="eyantra-social-label astro-nokf36l6">Forum</span> </a> <a href="https://portal.e-yantra.org/" rel="me noopener noreferrer" target="_blank" class="sl-flex eyantra-social-link eyantra-portal astro-nokf36l6"> <svg class="eyantra-social-icon astro-nokf36l6" aria-hidden="true" viewBox="0 0 403.2 440.51"> <path fill="#E13236" d="M402.69 292.76c0.87,-34.21 0.45,-69.84 0,-104.91l0 -124.43c0,-10.38 -2.74,-20.18 -7.54,-28.71 -16.94,-44.96 -75.22,-33.38 -275.91,-33.35 -142.9,0.02 -117.49,-0.19 -117.49,290.07 0,174.46 -13.7,147.45 254.88,147.45 47.34,0 125.52,13.88 141.46,-39.32 2.96,-6.99 4.6,-14.66 4.6,-22.7l0 -84.1z" class="astro-nokf36l6"></path> <path fill="#FEFEFE" d="M329.89 188.04l0 -39.99c0.15,-18.61 -2.67,-34.3 -8.29,-46.97 -5.53,-12.41 -14.35,-21.99 -26.21,-28.42 -11.85,-6.48 -27.12,-9.8 -46,-9.8l-94.97 0c-18.21,0 -33.63,2.95 -46.49,8.48 -12.81,5.87 -22.57,14.77 -29.4,26.66 -6.91,11.94 -10.27,27.27 -10.27,46.3l0 150.33c-0.16,9.51 0.5,18.3 1.68,26.24 1.38,8.06 3.9,15.34 7.72,22.43 3.94,6.96 9.56,13.67 17.01,19.87 6.52,5.51 13.14,9.45 19.87,11.93 6.76,2.67 13.86,4.19 21.16,5.04 7.45,0.72 15.36,0.96 23.62,0.9l243.76 0 0 -54.64 -233.57 0c-4.39,0.16 -8.48,0 -12.03,0 -3.51,-0.38 -7.05,-0.86 -10.51,-2.14 -3.31,-0.97 -6.53,-2.9 -10.22,-5.39 -4.12,-3.34 -7.15,-6.78 -9.23,-10.35 -2.04,-3.58 -3.12,-7.52 -3.67,-11.76 -0.63,-4.13 -1.02,-8.91 -0.87,-14.24l0 -9.34 206.91 -85.14zm-55.25 -30.48l0 0 -152.23 62.97 0 -62.97c0,-10.3 2.19,-18.47 6.74,-24.36 4.29,-6.06 10.21,-10.11 17.75,-12.67 7.37,-2.35 15.81,-3.75 25.13,-3.51l59.82 0c7.93,-0.24 15.23,0.98 21.67,3.16 6.37,2.3 11.48,5.99 15.36,11.27 3.72,5.14 5.59,12.12 5.76,21.02l0 5.09z" class="astro-nokf36l6"></path> </svg> <span class="eyantra-social-label astro-nokf36l6">Portal</span> </a> </div> <button class="theme-switch astro-qatzhoqc" type="button" role="switch" aria-checked="false" aria-label="Switch between the dark and light appearance" title="Dark appearance — switch to light"> <span class="track astro-qatzhoqc"> <span class="thumb astro-qatzhoqc"> <svg class="ico ico-moon astro-qatzhoqc" viewBox="0 0 24 24" aria-hidden="true"> <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" class="astro-qatzhoqc"></path> </svg> <svg class="ico ico-sun astro-qatzhoqc" viewBox="0 0 24 24" aria-hidden="true"> <circle cx="12" cy="12" r="4.6" class="astro-qatzhoqc"></circle> <path d="M12 1.6v2.6M12 19.8v2.6M4.0 4.0l1.9 1.9M18.1 18.1l1.9 1.9M1.6 12h2.6M19.8 12h2.6M4.0 20.0l1.9-1.9M18.1 5.9l1.9-1.9" class="astro-qatzhoqc"></path> </svg> </span> </span> </button> <script>
+	/* Starlight renders this component into more than one header slot (desktop
+	   and mobile), so this script runs once per instance. Everything below is
+	   therefore written to be idempotent: switches are bound individually and
+	   flagged, and the document-level listeners are registered only once. */
+	(function () {
+		var KEY = 'starlight-theme';
+
+		function current() {
+			return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+		}
+
+		function paintAll() {
+			var isLight = current() === 'light';
+			document.querySelectorAll('.theme-switch').forEach(function (el) {
+				el.setAttribute('aria-checked', isLight ? 'true' : 'false');
+				el.title = isLight ? 'Light appearance — switch to dark' : 'Dark appearance — switch to light';
+			});
+		}
+
+		function apply(theme) {
+			var root = document.documentElement;
+
+			/* Suppress transitions for the frame the palette changes in.
+			   Several elements (sidebar rows, table cells) transition
+			   `background` for their hover affordance. When that background is a
+			   var() token and the token itself changes, the transition latches
+			   the old computed colour and the element never repaints — the row
+			   stays light on a dark page. Killing transitions across the swap
+			   avoids that, and also stops the whole page cross-fading. */
+			root.classList.add('theme-switching');
+			root.dataset.theme = theme;
+			try {
+				localStorage.setItem(KEY, theme);
+			} catch (_) {}
+			paintAll();
+
+			/* Two frames: one for the new palette to be applied, one to let it
+			   paint before transitions are allowed back. */
+			requestAnimationFrame(function () {
+				requestAnimationFrame(function () {
+					root.classList.remove('theme-switching');
+				});
+			});
+		}
+
+		document.querySelectorAll('.theme-switch').forEach(function (el) {
+			if (el.dataset.bound) return;   // a sibling instance already wired this one
+			el.dataset.bound = '1';
+			el.addEventListener('click', function () {
+				apply(current() === 'light' ? 'dark' : 'light');
+			});
+		});
+
+		if (!window.__kcThemeSwitchInit) {
+			window.__kcThemeSwitchInit = true;
+
+			/* Keep every switch in sync if anything else flips the attribute
+			   (Starlight's own provider, another tab, back/forward cache). */
+			new MutationObserver(function (ms) {
+				ms.forEach(function (m) {
+					if (m.attributeName === 'data-theme') paintAll();
+				});
+			}).observe(document.documentElement, { attributes: true });
+
+			window.addEventListener('storage', function (e) {
+				if (e.key === KEY && e.newValue) {
+					apply(e.newValue === 'light' ? 'light' : 'dark');
+				}
+			});
+		}
+
+		paintAll();
+	})();
+</script> <script type="module">class s extends HTMLElement{constructor(){super();const e=this.querySelector("select");e&&(e.addEventListener("change",t=>{t.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=t.currentTarget.value)}),window.addEventListener("pageshow",t=>{if(!t.persisted)return;const n=e.querySelector("option[selected]")?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}}customElements.define("starlight-lang-select",s);</script> </div> </div></header>  <div class="main-frame astro-2ddd5d4e">  <script type="module">const a=document.getElementById("starlight__sidebar"),n=a?.querySelector("sl-sidebar-state-persist"),o="sl-sidebar-state",i=()=>{let t=[];const e=n?.dataset.hash||"";try{const s=sessionStorage.getItem(o),r=JSON.parse(s||"{}");Array.isArray(r.open)&&r.hash===e&&(t=r.open)}catch{}return{hash:e,open:t,scroll:a?.scrollTop||0}},c=t=>{try{sessionStorage.setItem(o,JSON.stringify(t))}catch{}},d=()=>c(i()),l=(t,e)=>{const s=i();s.open[e]=t,c(s)};n?.addEventListener("click",t=>{if(!(t.target instanceof Element))return;const e=t.target.closest("summary")?.closest("details");if(!e)return;const s=e.querySelector("sl-sidebar-restore"),r=parseInt(s?.dataset.index||"");isNaN(r)||l(!e.open,r)});addEventListener("visibilitychange",()=>{document.visibilityState==="hidden"&&d()});addEventListener("pageHide",d);</script> <div class="lg:sl-flex astro-glkeofvl">  <div class="main-pane astro-glkeofvl">  <main data-pagefind-body="" class="astro-df467wkw" lang="en" dir="ltr">   <div class="content-panel astro-c73algxb"> <div class="sl-container astro-c73algxb"> <div class="hero astro-y322u2pa"> <img src="./assets/media/khojoDrone_black.DpYNix5B_106LXD.webp" loading="eager" decoding="async" alt="" width="400" height="400" class="light:sl-hidden astro-y322u2pa"> <img src="./assets/media/khojoDrone_white.DGbZi_L0_nllw7.webp" loading="eager" decoding="async" alt="" width="400" height="400" class="dark:sl-hidden astro-y322u2pa">  <div class="sl-flex stack astro-y322u2pa"> <div class="sl-flex copy astro-y322u2pa"> <h1 id="_top" data-page-title="" class="astro-y322u2pa">Khoj-o-Drone (KD)</h1>  <div class="tagline astro-y322u2pa">Search, Plan &amp; Rescue.</div> </div> <div class="sl-flex actions astro-y322u2pa"> <a class="sl-link-button not-content primary astro-y322u2pa astro-z7x6cxav" href="./announcements/index.html">  Getting Started <svg aria-hidden="true" class="astro-z7x6cxav astro-uknw7ltc" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"></path></svg> </a> </div> </div> </div> <div class="sl-markdown-content"> <div class="story-section astro-cnac3uuu"> <div class="story-header reveal astro-kr2b4eth visible"> <span class="story-badge astro-kr2b4eth">The Story</span> <p class="story-subtitle astro-kr2b4eth">Somewhere below, the clock is already running. All that stands between the wreckage and the wait is one drone — and the choices it makes in the next few minutes.</p> </div><div class="story-timeline astro-gla5pdgj" style="--story-fill: 0.00%;"> <!-- The rail is a real element rather than a ::before so its fill can be
+       driven independently. aria-hidden: it is decoration, the reading order
+       is already carried by the cards themselves. --> <div class="story-rail astro-gla5pdgj" aria-hidden="true"> <span class="story-rail-fill astro-gla5pdgj"></span> </div> <div class="timeline-item left reveal from-left astro-nlfmfn2p reached visible">  <div class="timeline-card astro-nlfmfn2p"> <div class="card-tag astro-nlfmfn2p">The Overhead Eye</div> <h3 class="astro-nlfmfn2p"></h3> <div class="card-body astro-nlfmfn2p"> <p>Disaster struck without warning, and the city fell quiet — rubble where streets used to be, buildings folded onto themselves. Somewhere down there, people are waiting. Before the drone lifts off, it gets one look at the whole scene. That’s all it gets.</p> </div> </div> </div><div class="timeline-item right reveal from-right astro-nlfmfn2p visible">  <div class="timeline-card astro-nlfmfn2p"> <div class="card-tag astro-nlfmfn2p">Who Needs Us Most</div> <h3 class="astro-nlfmfn2p"></h3> <div class="card-body astro-nlfmfn2p"> <p>Scattered across the wreckage are the people this mission is for. Some are badly hurt, racing against time. Others can wait a little longer. The drone has to tell them apart.</p> </div> </div> </div><div class="timeline-item left reveal from-left astro-nlfmfn2p">  <div class="timeline-card astro-nlfmfn2p"> <div class="card-tag astro-nlfmfn2p">The Trade-off</div> <h3 class="astro-nlfmfn2p"></h3> <div class="card-body astro-nlfmfn2p"> <p>There’s only one flight — no turning back once it begins. Every extra stop for one more person is a moment borrowed from someone else.</p> </div> </div> </div><div class="timeline-item left reveal from-left astro-nlfmfn2p">  <div class="timeline-card highlight-card astro-nlfmfn2p"> <div class="card-tag astro-nlfmfn2p">Search, Plan &amp; Rescue</div> <h3 class="astro-nlfmfn2p">Search, Plan &amp; Rescue</h3> <div class="card-body astro-nlfmfn2p"> <p>See, decide, fly — one drone, one chance to bring everyone home.</p> </div> </div> </div> </div>  <script type="module">function d(){const e=document.querySelectorAll(".reveal");if(!e.length)return;const i=new IntersectionObserver(r=>{r.forEach(t=>{t.isIntersecting&&(t.target.classList.add("visible"),i.unobserve(t.target))})},{threshold:.15});e.forEach(r=>i.observe(r))}function u(){const e=document.querySelector(".story-timeline");if(!e||e.dataset.railReady)return;const i=e.querySelector(".story-rail");if(!i)return;e.dataset.railReady="1";const r=Array.from(e.querySelectorAll(".timeline-item"));let t=!1,l=!1;function c(){if(l)return;const n=i.getBoundingClientRect();if(n.height===0)return;let o=(window.innerHeight*.6-n.top)/n.height;o=Math.max(0,Math.min(1,o)),e.style.setProperty("--story-fill",(o*100).toFixed(2)+"%");const f=n.top+n.height*o;r.forEach(a=>{const g=a.getBoundingClientRect();a.classList.toggle("reached",g.top+18<=f)}),o>=1&&(l=!0,r.forEach(a=>a.classList.add("reached")),window.removeEventListener("scroll",s),window.removeEventListener("resize",s))}function s(){t||(t=!0,requestAnimationFrame(()=>{t=!1,c()}))}window.addEventListener("scroll",s,{passive:!0}),window.addEventListener("resize",s,{passive:!0}),c()}d();u();document.addEventListener("astro:page-load",()=>{d(),u()});</script><section class="challenges-section reveal astro-qvqwlk6l"> <span class="challenges-badge astro-qvqwlk6l">Key Challenges</span> <ul class="challenges-grid astro-qvqwlk6l"> <li class="challenge-item astro-qvqwlk6l"> <span class="challenge-num astro-qvqwlk6l">01</span> <span class="challenge-text astro-qvqwlk6l">Reconstruct an accurate map of the disaster zone from one static overhead view.</span> </li><li class="challenge-item astro-qvqwlk6l"> <span class="challenge-num astro-qvqwlk6l">02</span> <span class="challenge-text astro-qvqwlk6l">Classify survivors by their critical cases racing against their casualty window.</span> </li><li class="challenge-item astro-qvqwlk6l"> <span class="challenge-num astro-qvqwlk6l">03</span> <span class="challenge-text astro-qvqwlk6l">Plan a rescue route that balances covering more survivors against the urgency of the critical ones.</span> </li><li class="challenge-item astro-qvqwlk6l"> <span class="challenge-num astro-qvqwlk6l">04</span> <span class="challenge-text astro-qvqwlk6l">Localise and fly the drone reliably, responding to live mission events during the run.</span> </li> </ul> </section><section class="closing-section reveal astro-zznysubo"> <img src="./assets/media/innovate_problem_solution.ghHM1T3A_2beTFU.webp" alt="Problem to Solution journey" loading="lazy" decoding="async" width="587" height="191" class="closing-img astro-zznysubo"> <p class="closing-statement astro-zznysubo">The team that flies <strong>Khoj-o-Drone</strong> best — mapping the zone, prioritising survivors, and completing the rescue route — in accordance with the rules will be declared the <strong>WINNER. 🏆</strong></p> <p class="closing-cheer astro-zznysubo">All the Best! Happy Rescuing!</p> </section> </div> </div> <footer class="sl-flex astro-ti6bbh5w"> <div class="meta sl-flex astro-ti6bbh5w">   </div> <div class="pagination-links print:hidden astro-emhxmbwg" dir="ltr">   </div>  </footer> </div> </div> </main> </div> </div> </div> </div> <div id="GOOGLE_INPUT_CHEXT_FLAG" style="display: none;" input=""></div></body></html>

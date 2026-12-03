@@ -1,0 +1,108 @@
+/* Light-mode fallback for theme-image diagrams without a separate light PNG */
+.theme-image__light[data-invert-fallback="1"] {
+  filter: invert(1) hue-rotate(180deg) contrast(1.06);
+}
+
+/* Prevent wide diagrams/graphs from overflowing the article column */
+.sl-markdown-content img {
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+.sl-markdown-content .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+
+/* Client-side search modal styling */
+#starlight__search .pagefind-ui__message {
+  padding: 0.75rem 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--t-text-muted, var(--sl-color-gray-3));
+}
+
+#starlight__search .pagefind-ui__results {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: min(60vh, 480px);
+  overflow-y: auto;
+}
+
+#starlight__search .pagefind-ui__result {
+  position: relative;
+  border: 1px solid rgba(var(--t-line-rgb, 128, 128, 128), 0.2);
+  border-radius: 8px;
+  background: rgba(var(--t-surface-3-rgb, 36, 38, 46), 0.55);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+#starlight__search .pagefind-ui__result-link::after {
+  content: none !important;
+}
+
+#starlight__search .pagefind-ui__result:hover,
+#starlight__search .pagefind-ui__result.is-selected {
+  border-color: var(--t-accent, var(--sl-color-accent));
+  background: rgba(var(--t-surface-3-rgb, 36, 38, 46), 0.95);
+}
+
+#starlight__search .pagefind-ui__result-link {
+  display: block;
+  padding: 0.75rem 0.9rem;
+  text-decoration: none;
+  color: inherit;
+}
+
+#starlight__search .pagefind-ui__result-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.2rem;
+}
+
+#starlight__search .pagefind-ui__result-title {
+  font-weight: 650;
+  font-size: 0.96rem;
+  color: var(--t-text, var(--sl-color-white));
+}
+
+#starlight__search .pagefind-ui__result-section {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(var(--t-line-rgb, 128, 128, 128), 0.15);
+  color: var(--t-text-muted, var(--sl-color-gray-3));
+  white-space: nowrap;
+}
+
+#starlight__search .pagefind-ui__result-excerpt {
+  margin: 0.2rem 0 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--t-text-muted, var(--sl-color-gray-3));
+}
+
+#starlight__search mark {
+  background: rgba(242, 166, 90, 0.26);
+  color: var(--t-text, inherit);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+#starlight__search .pagefind-ui__search-clear.pagefind-ui__suppressed {
+  display: none;
+}
+
+#starlight__search .pagefind-ui__drawer.pagefind-ui__hidden {
+  display: none;
+}
